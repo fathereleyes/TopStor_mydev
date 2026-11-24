@@ -49,6 +49,7 @@ echo iam in >> /root/tmp2
  /pace/etcdput.py $leaderip requests/DGdestroypool/$myhost $myhost/$userreq
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` running $userreq 
  docker exec etcdclient /TopStor/logmsg.py DGst5 info $userreq $pool
+  guid=`zpool get -H -o value guid $pool 2>/dev/null`
   stamp=`date +%s`
   ETCDCTL_API=3 /pace/etcddel.py $leaderip ActPool/$pool 
   ETCDCTL_API=3 /pace/etcddel.py $leaderip sync/ActPool/ ${pool} 
@@ -57,6 +58,11 @@ echo iam in >> /root/tmp2
   ETCDCTL_API=3 /pace/etcddel.py $leaderip pools $pool
   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/pools/Del_pools_${pool}/request pools_$stamp 
   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/pools/Del_pools_${pool}/request/$leader pools_$stamp
+  ETCDCTL_API=3 /pace/etcddel.py $leaderip poolnxt $pool
+  ETCDCTL_API=3 /pace/etcddel.py $leaderip sync/poolnxt/ ${pool}
+  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/poolnxt/Del_poolnxt_${pool}/request poolnxt_$stamp
+  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/poolnxt/Del_poolnxt_${pool}/request/$leader poolnxt_$stamp
+  rm -f /TopStordata/$pool
   #ETCDCTL_API=3 /TopStor/deltolocal.py pools $pool
   ETCDCTL_API=3 /pace/etcddel.py $leaderip fixpool/$pool
   ETCDCTL_API=3 /pace/etcddel.py $leaderip activepool/$pool 
@@ -77,21 +83,27 @@ echo iam in >> /root/tmp2
   echo > /etc/exports
  fi
  echo iam here2 >> /root/tmp2
- /sbin/zpool export -f $pool
- sleep 1
- # the import right after the export sometimes finds no pool ("cannot import: no such pool available") while the
- # devices are rescanned: the destroy then failed, the pool stayed exported and a node re-imported it later (QSD5.286)
- imptry=0
- while :; do
-  /sbin/zpool import $pool 2>/root/dgdestroyerror && break
-  imptry=$((imptry+1))
-  echo "zpool import $pool retry $imptry: `cat /root/dgdestroyerror`" >> /root/dgdestroyretry
-  [ $imptry -ge 10 ] && break
-  udevadm settle 2>/dev/null
-  sleep 3
- done
- sleep 1
  /sbin/zpool destroy -f $pool 2>/root/dgdestroyerror
+ if [ $? -ne 0 ]; then
+   /sbin/zpool export -f $pool
+   sleep 1
+   # the import right after the export sometimes finds no pool ("cannot import: no such pool available") while the
+   # devices are rescanned: the destroy then failed, the pool stayed exported and a node re-imported it later (QSD5.286)
+   imptry=0
+   while :; do
+    if [ -n "$guid" ] && [ "$guid" != "-" ]; then
+      /sbin/zpool import $guid 2>/root/dgdestroyerror && break
+    fi
+    /sbin/zpool import $pool 2>/root/dgdestroyerror && break
+    imptry=$((imptry+1))
+    echo "zpool import $pool retry $imptry: `cat /root/dgdestroyerror`" >> /root/dgdestroyretry
+    [ $imptry -ge 10 ] && break
+    udevadm settle 2>/dev/null
+    sleep 3
+   done
+   sleep 1
+   /sbin/zpool destroy -f $pool 2>/root/dgdestroyerror
+ fi
  if [ $? -ne 0 ]; then
    docker exec etcdclient /TopStor/logmsg.py DGfa5 error $userreq $pool
  else
