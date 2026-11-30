@@ -1000,7 +1000,10 @@ def dgsnewpool(data):
         dgsinfo = {'raids':allinfo['raids'], 'pools':allinfo['pools'], 'disks':allinfo['disks']}
         dgsinfo['newraid'] = newraids(allinfo['disks'])
 
-        if data['useable'] not in dgsinfo['newraid'][data['redundancy']]:
+        if not data.get('useable'):
+            keys = sorted(dgsinfo['newraid'][data['redundancy']].keys(), key=float)
+            data['useable'] = keys[-1] if keys else 0
+        elif data['useable'] not in dgsinfo['newraid'][data['redundancy']]:
             keys = list(dgsinfo['newraid'][data['redundancy']].keys())
             keys.append(float(data['useable']))
             keys.sort()
