@@ -15,4 +15,4 @@ done <<< "$volusers"
 /TopStor/etcdput.py $leaderip tenant/$volume/users $userstring
 group=`/TopStor/etcdget.py $leaderip vol $volume | awk -F'_u_' '{print $3}' | awk -F':' '{print $1}'`
 group=`cat /$pool/group_$volume | grep $group`
-/TopStor/etcdput.py $leaderip tenant/$volume/groups /$group/ 
+/TopStor/etcdput.py $leaderip "tenant/$volume/groups" "/$group/" 

@@ -6,6 +6,7 @@ resname=`echo $@ | awk '{print $1}'`
 mounts=`echo $@ | awk '{print $2}' | sed 's/\-v/ \-v /g'`
 ipaddr=`echo $@ | awk '{print $3}'`
 ipsubnet=`echo $@ | awk '{print $4}'`
+case $ipsubnet in 255.255.255.0) ipsubnet=24;; 255.255.0.0) ipsubnet=16;; 255.0.0.0) ipsubnet=8;; esac
 vtype=`echo $@ | awk '{print $5}'`
 echo params $@ > /root/cifstmp
 echo name $resname >> /root/cifstmp

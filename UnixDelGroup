@@ -47,6 +47,26 @@ if [ $? -eq 0 ]; then
 else
   #/TopStor/broadcast.py GroupDel /TopStor/pump.sh UnixDelGroup_sync -d$myhost $username $userreq
  echo usename=$username
+  gid=$(getent group "$username" 2>/dev/null | cut -d: -f3)
+ for poolpath in /pdhcp*; do
+   [ -d "$poolpath" ] || continue
+   for volpath in "$poolpath"/*; do
+     [ -d "$volpath" ] || continue
+     setfacl -R -x g:"$username" "$volpath" 2>/dev/null
+     setfacl -R -x d:g:"$username" "$volpath" 2>/dev/null
+     if [ -n "$gid" ]; then
+       setfacl -R -x g:"$gid" "$volpath" 2>/dev/null
+       setfacl -R -x d:g:"$gid" "$volpath" 2>/dev/null
+     fi
+   done
+ done
+ for smbfile in /TopStordata/smb.* /pdhcp*/smb.*; do
+   [ -f "$smbfile" ] || continue
+   sed -i "s/write list = $username/write list = nogroup/g" "$smbfile" 2>/dev/null
+ done
+ docker ps --format '{{.Names}}' 2>/dev/null | grep '^CIFS-' | while read cifsct; do
+   docker exec "$cifsct" smbcontrol all reload-config 2>/dev/null
+ done
  groupdel $username 
  ETCDCTL_API=3 /pace/etcdget.py $etcd usersigroup $username 
  pool=`ETCDCTL_API=3 /pace/etcdget.py $etcd usersigroup/$username | awk -F'/' '{print $2}'`

@@ -13,14 +13,6 @@ def getsnapperiods(voldict):
  periodsdict = dict()
  snapperiods = get(hostip,'Snapperiod','--prefix') 
  snapperiods = [ x for x in snapperiods if 'hosttrend' not in str(x) ]
- if len(snapperiods) < 1 or snapperiods[0] == '_1':
-    return periodsdict, voldict
- print('########################################################################3333333333333')
- print(voldict)
- print('snappreiods',snapperiods)
- with open('/TopStor/tempfile','w') as f:
-    f.write(str(snapperiods))
- print('########################################################################3333333333333')
  for per in snapperiods:
   leftper = per[0].split('/')
   rightper = per[1].split('/')
@@ -103,9 +95,6 @@ def getall(leadip, alldsks='0'):
    voldict['chappas'] = vol[1].split('/')[7]
    voldict['prot'] = 'ISCSI'
    volumesdict[voldict['name']] = voldict.copy()
-  if len(voldict['ipaddress']) < 5:
-        voldict['ipaddress'] = '256.256.256.256';
-        voldict['Subnet'] = '24'
  
  for alldsk in alldsks:
   if alldsk == '_1':
@@ -143,7 +132,7 @@ def getall(leadip, alldsks='0'):
     raiddisks = []
     raidsdict[raidname] = dict()
     raidsdict[raidname] = theraid.copy()
-    if raidname != 'free':
+    if raidname != 'free' and len(raidsdict[raidname].get('disklist', [])) > 0:
      raidsdict[raidname] = getraidrank(raidsdict[raidname],raidsdict[raidname]['disklist'][0],raidsdict[raidname]['disklist'][0])
     theraid.pop('disklist',None)
     raidsdict[raidname]['disks'] = raiddisks
@@ -160,7 +149,8 @@ def getall(leadip, alldsks='0'):
       disksdict[disk['name']] = disk.copy()
       raiddisks.append(disk['name'])
       if disk['name'] in freedisks:
-       if disk['name'] in raidsdict['free']['disks']:
+       freedisks.pop(disk['name'], None)
+       if 'free' in raidsdict and 'disks' in raidsdict['free'] and disk['name'] in raidsdict['free']['disks']:
         raidsdict['free']['disks'].remove(disk['name'])
    poolvolumes = []
    poolsdict[pool['name']]['volumes'] = poolvolumes
@@ -227,13 +217,14 @@ def getall(leadip, alldsks='0'):
  print('#############')
  print('snapperiods',snapperiodsdict) 
  '''
- #print('disks',disksdict)
- print('pools',poolsdict)
+ print('pools', poolsdict)
+ print('raids', raidsdict)
  return {'hosts':hostsdict, 'pools':poolsdict, 'raids':raidsdict, 'disks':disksdict, 'volumes':volumesdict, 'snapshots':snapshotsdict, 'snapperiods':snapperiodsdict}
 
 def initallphy(ipadd):
     global hostip
-    hostip = ipadd 
+    hostip = ipadd
+ 
 if __name__=='__main__':
  hostip = sys.argv[1]
  alldsks = get(hostip,'host','current')

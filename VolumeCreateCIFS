@@ -15,11 +15,17 @@ else
 fi
 pDG=`echo $@ | awk '{print $2}'`;
 quota=`echo $@ | awk '{print $4}'`;
+if [ "$quota" = "0" ] || [ "$quota" = "0G" ] || [ "$quota" = "none" ] || [ -z "$quota" ]; then
+ quota=none
+elif echo "$quota" | grep -Eq '^[0-9]+$'; then
+ quota="${quota}G"
+fi
 writev=`echo $@ | awk '{print $5}'`;
 echo ",$writev," | grep -q ',Everyone,' && writev=Everyone   # Everyone is every user: the other groups add nothing
 ipaddr=`echo $@ | awk '{print $6}'`;
 ipsubnet=`echo $@ | awk '{print $7}'`;
 active=`echo $@ | awk '{print $8}'`;
+[ "$active" = "true" ] || [ "$active" = "1" ] && active=active
 userreq=` echo $@ | awk '{print $9}'`;
 # compression=<lz4|off> and dedup=<on|off> arrive as key=value words at the end of the command line (default: both on)
 zcomp=`echo "$@" | grep -o 'compression=[a-z0-9]*' | head -1 | cut -d= -f2`

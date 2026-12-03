@@ -11,6 +11,7 @@ resname=`echo $@ | awk '{print $2}'`
 mounts=`echo $@ | awk '{print $3}' | sed 's/\-v/ \-v /g'`
 ipaddr=`echo $@ | awk '{print $4}'`
 ipsubnet=`echo $@ | awk '{print $5}'`
+case $ipsubnet in 255.255.255.0) ipsubnet=24;; 255.255.0.0) ipsubnet=16;; 255.0.0.0) ipsubnet=8;; esac
 vtype=`echo $@ | awk '{print $6}'`
 share=`echo $@ | awk '{print $7}'`
 writes=`echo $@ | awk '{print $8}'`

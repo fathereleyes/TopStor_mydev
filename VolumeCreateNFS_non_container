@@ -15,6 +15,9 @@ else
 fi
 pDG=`echo $@ | awk '{print $2}'`;
 quota=`echo $@ | awk '{print $4}'`;
+if [ "$quota" = "0" ] || [ "$quota" = "0G" ] || [ "$quota" = "none" ] || [ -z "$quota" ]; then
+ quota=none
+fi
 writev=`echo $@ | awk '{print $5}'`;
 ipaddr=`echo $@ | awk '{print $6}'`;
 ipsubnet=`echo $@ | awk '{print $7}'`;

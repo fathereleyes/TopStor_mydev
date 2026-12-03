@@ -37,7 +37,7 @@ then
 		etcd=$myhostip
 	fi
  #if a change happens before a group is created, no need to proceed, the script will be run again in the AddGroup
- id $groupname
+ getent group $groupname >/dev/null 2>&1 || id $groupname
  if [ $? -ne 0 ];
  then
 	exit

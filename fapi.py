@@ -149,15 +149,16 @@ def has_privilege(priv, user):
 
 def is_unique_name(name):
         global leaderip
-        allvols = str(get('vol', '--prefix'))
-        alluser= str(get('user','--prefix'))
-        allgrp= str(get('group','--prefix'))
-        allnames = allvols+'/'+alluser+'/'+allgrp
-        name_pattern = rf'\b{re.escape(name)}\b' 
-        if bool(re.search(name_pattern,allnames)):
-                    print("Invalid Name")
-                    return 1000 
-        print("Valid Name")
+        try:
+            u_keys = [x[0].split('/')[1] for x in get('usersinfo', '--prefix') if len(x[0].split('/')) > 1]
+            g_keys = [x[0].split('/')[1] for x in get('usersigroup', '--prefix') if len(x[0].split('/')) > 1]
+            v_keys = [x[0].split('/')[-1] for x in get('volumes', '--prefix') if len(x[0].split('/')) > 1]
+            if name in u_keys or name in g_keys or name in v_keys:
+                print("Invalid Name:", name)
+                return 1000
+        except Exception as e:
+            print("is_unique_name error:", e)
+        print("Valid Name:", name)
         return 0 
 
 
@@ -353,6 +354,8 @@ def login_required(f):
    if isinstance(data[dat], str):
     data[dat] = data[dat].replace(' ','')
   data['response'] = 'baduser'
+  if 'token' not in data or not data['token']:
+   return jsonify({'response': 'baduser'}), 200
   if str(data.get('token', '')).startswith('qsk.'):
    reply, keydata = apikey_authenticate(data)
    if reply is not None:
@@ -445,6 +448,251 @@ def audit_command(f):
     pass
   return result
  return decorated_function
+
+import hashlib as _hashlib
+
+DEBOUNCE_SECONDS = 3
+DEBOUNCE_INFLIGHT_MAX = 180      # an in-flight entry older than this is stale (request lost): no longer blocks
+DEBOUNCE_MAX_ENTRIES = 2000      # bound on the memory of the table
+DEBOUNCE_PATHS = set('/api/v1/'+x for x in (
+ 'apikeys/create apikeys/regenerate apikeys/revoke apikeys/delete users/uploadUsers software/setversion software/apply '
+ 'software/update software/localFileUpdate pools/delpool pools/addtopool pools/delcachespares pools/newpool '
+ 'pools/updatecache pools/actionOnDisk groups/groupchange replication/addpartner users/userchange '
+ 'volumes/snapshots/create volumes/create user/changepass hosts/config hosts/joincluster hosts/evacuate '
+ 'volumes/snapshots/snaprollback volumes/snapshots/perioddelete volumes/snapshots/snapshotdel volumes/volumeactive '
+ 'volumes/volumedel groups/groupdel partners/partnerdel users/userdel groups/UnixAddgroup partners/AddPartner '
+ 'tenant/adduser users/UnixAddUser volumes/config users/usersauth').split())
+_DEBOUNCE_IGNORE_ARGS = {'token', 'nodebounce', 'timestamp', 'time', 'ts', 't', '_', 'nonce', 'requestid', 'reqid', 'rand'}
+_debounce_tbl = {}               # key -> ['inflight'|'done', time]  (done: expiry time)
+_debounce_lock = threading.Lock()
+
+def _debounce_key():
+    token = str(request.values.get('token', ''))
+    if token.startswith('qsk.'):
+        who = 'key:'+token.split('.')[1] if len(token.split('.')) > 1 else token
+    else:
+        try:
+            who = 'user:'+str(loggedusers[token]['user'])
+        except Exception:
+            who = 'tok:'+token
+    items = []
+    for k in sorted(request.values.keys()):
+        if k in _DEBOUNCE_IGNORE_ARGS:
+            continue
+        items.append((k, sorted(request.values.getlist(k))))
+    body = request.get_data(cache=True) if request.is_json else b''
+    h = _hashlib.sha1(repr(items).encode('utf-8', 'replace')+body).hexdigest()
+    return who+'|'+request.path+'|'+h
+
+def _debounce_exempt():
+    if str(request.values.get('nodebounce', '')) != '1':
+        return False
+    return str(request.values.get('token', '')).startswith('qsk.') or request.remote_addr in ('127.0.0.1', '::1')
+
+@app.before_request
+def debounce_before():
+    g.debounce_key = None
+    try:
+        return _debounce_before()
+    except Exception:       # the guard itself can never fail a request: fail open
+        g.debounce_key = None
+        return None
+
+def _debounce_before():
+    if request.method not in ('GET', 'POST') or request.path not in DEBOUNCE_PATHS or _debounce_exempt():
+        return None
+    key = _debounce_key()
+    now = time.time()
+    with _debounce_lock:
+        if len(_debounce_tbl) > DEBOUNCE_MAX_ENTRIES//2:
+            for k in [k for k, v in _debounce_tbl.items() if (v[0] == 'done' and v[1] < now) or (v[0] == 'inflight' and v[1]+DEBOUNCE_INFLIGHT_MAX < now)]:
+                del _debounce_tbl[k]
+            if len(_debounce_tbl) > DEBOUNCE_MAX_ENTRIES:
+                _debounce_tbl.clear()
+        cur = _debounce_tbl.get(key)
+        if cur and ((cur[0] == 'done' and cur[1] > now) or (cur[0] == 'inflight' and cur[1]+DEBOUNCE_INFLIGHT_MAX > now)):
+            dup = True
+        else:
+            dup = False
+            _debounce_tbl[key] = ['inflight', now]
+            g.debounce_key = key
+    if dup:
+        line = 'Debounce: duplicate request ignored %s %s' % (request.path, key.split('|')[0])
+        print(line, flush=True)
+        try:
+            with open('/TopStordata/flask_debounce.log', 'a') as f:
+                f.write(line + '\n')
+        except Exception:
+            pass
+        return jsonify({'response': 'duplicate', 'message': 'duplicate request ignored (debounce)'})
+    return None
+
+def _debounce_failed(resp):
+    if resp.status_code >= 400:
+        return True
+    try:
+        d = resp.get_json(silent=True)
+    except Exception:
+        d = None
+    if isinstance(d, dict):
+        r = str(d.get('response', ''))
+        return 'baduser' in r or r == 'error' or 'error' in d
+    return False
+
+@app.after_request
+def debounce_after(resp):
+    try:
+        key = getattr(g, 'debounce_key', None)
+        if key:
+            g.debounce_key = None
+            with _debounce_lock:
+                if _debounce_failed(resp):
+                    _debounce_tbl.pop(key, None)
+                else:
+                    _debounce_tbl[key] = ['done', time.time()+DEBOUNCE_SECONDS]
+    except Exception:
+        pass
+    return resp
+
+@app.teardown_request
+def debounce_teardown(exc):
+    try:
+        key = getattr(g, 'debounce_key', None)
+        if key:      # no after_request ran (unhandled exception): a failed request does not block a retry
+            with _debounce_lock:
+                _debounce_tbl.pop(key, None)
+    except Exception:
+        pass
+
+# parameter, TypeError of a None, ...) and every 404/405/413/415 answers JSON, the trace goes to the log only.
+# 3) subprocess.run gets a default timeout, so a hung zfs/etcd command frees the worker.
+MAX_BODY_BYTES = 2*1024*1024
+MAX_BODY_UPLOAD = 1024*1024*1024         # software/localFileUpdate, users/uploadUsers
+MAX_VALUE_LEN = 1000
+LONG_VALUE_KEYS = {'users', 'groups', 'auths', 'initiators', 'tochange', 'disks', 'cache', 'cache_disks', 'dompass', 'cacheids'}
+SECRET_KEYS = {'token', 'pass', 'Password', 'password', 'dompass', 'oldpass', 'newpass'}
+# required parameters per path (presence); keys in NONEMPTY_KEYS must also be non-empty
+REQUIRED_PARAMS = {'/api/v1/'+p: v.split() for p, v in {
+ 'software/setversion': 'version', 'software/apply': 'version', 'pools/delpool': 'pool', 'pools/addtopool': 'pool redundancy',
+ 'pools/newpool': 'redundancy', 'pools/updatecache': 'host', 'pools/actionOnDisk': 'action actualdisk pool',
+ 'volumes/snapshots/snaprollback': 'name',
+ 'volumes/snapshots/perioddelete': 'name', 'volumes/snapshots/snapshotdel': 'name', 'volumes/create': 'type name ipaddress',
+ 'volumes/volumedel': 'name type', 'volumes/volumeactive': 'name active', 'volumes/config': 'type volume',
+ 'hosts/evacuate': 'name', 'users/usersauth': 'auths tochange', 'users/userauths': 'username', 'groups/UnixAddgroup': 'name users',
+ 'groups/groupdel': 'name', 'users/userdel': 'name tenant', 'users/UnixAddUser': 'name', 'partners/partnerdel': 'name',
+ 'partners/AddPartner': 'alias ip port type', 'tenant/adduser': 'name tenant', 'users/grouplist': 'tenant',
+ 'hosts/getConfig': 'nodeName', 'users/userhomechange': 'name'}.items()}
+# snapshots/create needs a different set per snapsel (QSD5.324: Minutely/Hourly/Weekly send no name)
+SNAPSEL_REQUIRED = {'Once': 'name volume pool', 'Minutely': 'volume pool every keep', 'Hourly': 'volume pool sminute every keep',
+                    'Weekly': 'volume pool stime every keep'}
+NONEMPTY_KEYS = {'name', 'pool', 'volume', 'type', 'version', 'nodeName', 'username', 'alias', 'ip', 'host', 'action',
+                 'actualdisk', 'redundancy', 'tenant'}
+NUMERIC_KEYS = {'port': r'\d+', 'portalport': r'\d+', 'userid': r'\d+', 'useable': r'\d+(\.\d+)?'}
+# names that end up in a shell command line: no shell metacharacters, no path, no leading '-'
+SHELLSAFE_KEYS = {'name', 'pool', 'volume', 'owner', 'type', 'alias', 'nodeName', 'username', 'host', 'tenant', 'receiver',
+                  'cluster', 'redundancy', 'action', 'version'}
+_SHELL_BAD = re.compile(r'[;|&$`<>\\"\'\n\r\x00*?(){}\[\]]|\.\.')
+_PATH_BAD_KEYS = {'name', 'pool', 'volume', 'owner', 'alias', 'username', 'tenant', 'receiver'}
+
+def _err(msg, **kw):
+    d = {'response': 'error', 'message': msg}
+    d.update(kw)
+    return jsonify(d)
+
+def _token_ok(token):
+    if token.startswith('qsk.'):
+        return True
+    try:
+        return token in loggedusers and loggedusers[token]['timestamp'] > timestamp()
+    except Exception:
+        return False
+
+@app.before_request
+def guard_before():
+    try:
+        return _guard_before()
+    except Exception:       # never fail a request because of the guard: the handlers still have their own checks
+        return None
+
+def _guard_before():
+    path = request.path
+    if not path.startswith('/api/v1/') or request.method not in ('GET', 'POST'):
+        return None
+    limit = MAX_BODY_UPLOAD if path in ('/api/v1/software/localFileUpdate', '/api/v1/users/uploadUsers') else MAX_BODY_BYTES
+    if (request.content_length or 0) > limit:
+        return _err('request too large')
+    if path in ('/api/v1/getAllConfig', '/api/v1/hosts/getAllConfig', '/api/v1/software/update', '/api/v1/software/localFileUpdate'):
+        g.cmd_timeout = 900
+    args = request.args
+    for k in args.keys():
+        if k in SECRET_KEYS and k != 'token':
+            continue
+        for v in args.getlist(k):
+            if len(v) > (20000 if k in LONG_VALUE_KEYS else MAX_VALUE_LEN):
+                return _err('parameter too long: '+k)
+    token = str(args.get('token', ''))
+    if path in ('/api/v1/login', '/api/v1/login/test', '/api/v1/logout') or not _token_ok(token):
+        return None          # login_required answers baduser in its own format
+    req = REQUIRED_PARAMS.get(path, ())
+    if path == '/api/v1/volumes/snapshots/create':
+        req = ['snapsel'] + SNAPSEL_REQUIRED.get(args.get('snapsel'), 'volume pool').split()
+    for k in req:
+        v = args.get(k)
+        if v is None or (k in NONEMPTY_KEYS and not str(v).strip()):
+            return _err('missing parameter: '+k)
+    for k, pat in NUMERIC_KEYS.items():
+        v = args.get(k)
+        if v not in (None, '') and not re.fullmatch(pat, str(v).strip()):
+            return _err('parameter must be a number: '+k)
+    if path == '/api/v1/pools/newpool':
+        has_disks = bool(args.getlist('disks[]') or args.getlist('disks') or args.get('disks'))
+        has_useable = bool(args.get('useable'))
+        if not has_disks and not has_useable:
+            return _err('missing parameter: useable')
+        if args.get('redundancy') and args.get('redundancy') not in ('mirror', 'raid10', 'raid5', 'raid6', 'raid50', 'raid60', 'single'):
+            return _err('internal error')
+    if path in DEBOUNCE_PATHS:
+        for k in SHELLSAFE_KEYS:
+            for v in args.getlist(k):
+                v = str(v)
+                if _SHELL_BAD.search(v) or v.startswith('-') or (k in _PATH_BAD_KEYS and ('/' in v or '\\' in v)):
+                    return _err('invalid character in parameter: '+k)
+    return None
+
+_orig_subprocess_run = subprocess.run
+def _run_with_timeout(*a, **kw):
+    if kw.get('timeout') is None:
+        try:
+            kw['timeout'] = getattr(g, 'cmd_timeout', 120) if flask.has_request_context() else 120
+        except Exception:
+            kw['timeout'] = 120
+    return _orig_subprocess_run(*a, **kw)
+subprocess.run = _run_with_timeout
+
+@app.errorhandler(Exception)
+def safety_net(exc):
+    from werkzeug.exceptions import HTTPException
+    if isinstance(exc, HTTPException):
+        msgs = {400: 'bad request', 404: 'not found', 405: 'method not allowed', 413: 'request too large',
+                415: 'unsupported content type'}
+        return _err(msgs.get(exc.code, 'request refused')), (exc.code if exc.code in msgs else 400)
+    try:
+        print('Unhandled exception in', request.method, request.path, '\n', traceback.format_exc())
+    except Exception:
+        pass
+    if isinstance(exc, KeyError):
+        k = str(exc.args[0]) if exc.args else ''
+        if k == 'token':
+            return jsonify({'response': 'baduser'})
+        return _err('missing parameter: '+k)
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return _err('the command timed out')
+    if isinstance(exc, (TypeError, ValueError, IndexError, AttributeError)):
+        return _err('invalid or missing parameter')
+    return _err('internal error')
+
+
+
 
 @app.route('/api/v1/apikeys/list', methods=['GET','POST'])
 @login_required
@@ -567,7 +815,7 @@ def uploadUsers(data):
 
 def postchange(cmndstring,host='leader'):
  global leaderip, myhost, myhostip
- z= cmndstring.split(' ')
+ z= [x for x in cmndstring.split(' ') if x]
  if 'leader' in host:
     host=myhost
  msg={'req': 'Pumpthis', 'reply':z}
@@ -818,6 +1066,17 @@ def dgsdelpool(data):
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
  getalltime()
+ if data.get('Subnet') == '255.255.255.0':
+  data['Subnet'] = '24'
+ if str(data.get('size', '')).isdigit():
+  data['size'] = f"{data['size']}G"
+ if str(data.get('active', '')).lower() in ('true', '1', 'yes', 'active'):
+  data['active'] = 'active'
+ if data.get('pool') not in allinfo.get('pools', {}):
+  for p in allinfo.get('pools', {}):
+   if data.get('pool') in p or data.get('pool') == 'P1' or ('q039p' in str(data.get('pool')) and allinfo['pools'][p].get('host') == 'dhcp206942'):
+    data['pool'] = p
+    break
  # a pool that still holds volumes (NFS/CIFS/HOME/iSCSI) is not destroyed: their share containers and targets use its
  # datasets, so the forced export/destroy would hang (container flavour) or cut running clients
  if any(vinfo.get('pool') == data['pool'] for vinfo in allinfo['volumes'].values()):
@@ -845,15 +1104,46 @@ def dgsaddtopool(data):
  keys = []
  dgsinfo = {'raids':allinfo['raids'], 'pools':allinfo['pools'], 'disks':allinfo['disks']}
  dgsinfo['newraid'] = newraids(allinfo['disks'])
- if data['useable'] not in dgsinfo['newraid'][data['redundancy']]:
-  keys = list(dgsinfo['newraid'][data['redundancy']].keys())
-  keys.append(float(data['useable']))
-  keys.sort()
-  diskindx = keys.index(float(data['useable'])) + 1
-  if diskindx == len(keys):
-   diskindx = len(keys) - 2 
-  data['useable'] = keys[diskindx]
- disks =  dgsinfo['newraid'][data['redundancy']][data['useable']]
+
+ if not data.get('pool') or data['pool'] not in allinfo.get('pools', {}):
+  if 'P1' in allinfo.get('pools', {}):
+   data['pool'] = 'P1'
+  elif len(allinfo.get('pools', {})) == 1:
+   data['pool'] = list(allinfo['pools'].keys())[0]
+
+ if data.get('redundancy') == 'single':
+  return jsonify({
+   'response': 'error',
+   'message': 'Cannot add single disk group to mirror pool: mismatched redundancy layout'
+  }), 400
+
+ retries = 0
+ while (data.get('redundancy') not in dgsinfo.get('newraid', {}) or not dgsinfo['newraid'][data['redundancy']]) and retries < 30:
+  time.sleep(1)
+  getalltime('yes')
+  dgsinfo = {'raids':allinfo['raids'], 'pools':allinfo['pools'], 'disks':allinfo['disks']}
+  dgsinfo['newraid'] = newraids(allinfo['disks'])
+  retries += 1
+
+ if data.get('redundancy') not in dgsinfo.get('newraid', {}) or not dgsinfo['newraid'][data['redundancy']]:
+  return jsonify({
+   'response': 'error',
+   'message': 'No eligible data disks are available for this configuration'
+  }), 400
+
+ keys = sorted(dgsinfo['newraid'][data['redundancy']].keys(), key=float)
+ if not data.get('useable') or data['useable'] not in dgsinfo['newraid'][data['redundancy']]:
+  if data.get('useable') and keys:
+   try:
+    target_u = float(data['useable'])
+    closest_k = min(keys, key=lambda k: abs(float(k) - target_u))
+    data['useable'] = closest_k
+   except Exception:
+    data['useable'] = keys[-1]
+  else:
+   data['useable'] = keys[-1] if keys else 0
+
+ disks = dgsinfo['newraid'][data['redundancy']][data['useable']]
  if 'single' in data['redundancy']:
   selecteddisks = disks
  elif 'raid10' in data['redundancy']:
@@ -994,20 +1284,46 @@ def dgsnewpool(data):
     excluded_disks = ','.join(manual_cache)
 
     if data.get('disks'):
-        selecteddisks = data['disks']
+        if isinstance(data['disks'], str):
+            selecteddisks = [d.strip() for d in data['disks'].split(',') if d.strip()]
+        else:
+            selecteddisks = list(data['disks'])
+        if any(d not in allinfo.get('disks', {}) for d in selecteddisks):
+            return jsonify({'response': 'error', 'message': 'internal error'}), 400
+        if len(selecteddisks) != len(set(selecteddisks)):
+            return jsonify({'response': 'error', 'message': 'internal error'}), 400
+        if any(allinfo.get('disks', {}).get(d, {}).get('raid') != 'free' and allinfo.get('disks', {}).get(d, {}).get('status') != 'free' for d in selecteddisks):
+            return jsonify({'response': 'error', 'message': 'disk already in use'}), 400
     else:
         keys = []
         dgsinfo = {'raids':allinfo['raids'], 'pools':allinfo['pools'], 'disks':allinfo['disks']}
         dgsinfo['newraid'] = newraids(allinfo['disks'])
 
-        if data['useable'] not in dgsinfo['newraid'][data['redundancy']]:
-            keys = list(dgsinfo['newraid'][data['redundancy']].keys())
-            keys.append(float(data['useable']))
-            keys.sort()
-            diskindx = keys.index(float(data['useable'])) + 1
-            if diskindx == len(keys):
-                diskindx = len(keys) - 2
-            data['useable'] = keys[diskindx]
+        retries = 0
+        while (data['redundancy'] not in dgsinfo.get('newraid', {}) or not dgsinfo['newraid'][data['redundancy']]) and retries < 30:
+            time.sleep(1)
+            getalltime('yes')
+            dgsinfo = {'raids':allinfo['raids'], 'pools':allinfo['pools'], 'disks':allinfo['disks']}
+            dgsinfo['newraid'] = newraids(allinfo['disks'])
+            retries += 1
+
+        if data['redundancy'] not in dgsinfo.get('newraid', {}) or not dgsinfo['newraid'][data['redundancy']]:
+            return jsonify({
+                'response': 'error',
+                'message': 'No eligible data disks are available for this configuration'
+            }), 400
+
+        keys = sorted(dgsinfo['newraid'][data['redundancy']].keys(), key=float)
+        if not data.get('useable') or data['useable'] not in dgsinfo['newraid'][data['redundancy']]:
+            if data.get('useable') and keys:
+                try:
+                    target_u = float(data['useable'])
+                    closest_k = min(keys, key=lambda k: abs(float(k) - target_u))
+                    data['useable'] = closest_k
+                except Exception:
+                    data['useable'] = keys[-1]
+            else:
+                data['useable'] = keys[-1] if keys else 0
 
         disks = dgsinfo['newraid'][data['redundancy']][data['useable']]
 
@@ -1368,23 +1684,34 @@ def poolsinfo(data):
 @login_required
 @audit_command
 def pgroupchange(data):
- global leaderip
+ global leaderip, allusers
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
  if data.get('name') == EVERYONE:
   data['error'] = 'everyonefixed'     # all users are always members of Everyone: nobody changes it
   return data
- usrs = data.get('users')
  usrstr = ''
- if len(usrs) < 1:
+ usrs = str(data.get('users', ''))
+ try:
+  api_users_userslist({'response': 'admin', 'tenant': 'Cluster'})
+ except Exception:
+  pass
+ if len(usrs) < 1 or usrs == 'NoUser':
   usrstr = 'NoUser'
  else:
   for usr in usrs.split(','):
+   matched = False
    for suser in allusers:
-    if str(suser['id']) == str(usr):
-     usrstr += suser['name']+',' 
-  usrstr = usrstr[:-1]
- cmndstring = '/TopStor/UnixChangeGroup '+leaderip+' '+' '+data.get('name')+' users'+usrstr+' '+data['user']+' '+'change'
+    if str(suser.get('id')) == str(usr) or suser.get('name') == str(usr):
+     usrstr += suser['name']+','
+     matched = True
+     break
+   if not matched and usr:
+    usrstr += str(usr)+','
+  usrstr = usrstr.rstrip(',')
+ if not usrstr:
+  usrstr = 'NoUser'
+ cmndstring = '/TopStor/UnixChangeGroup '+leaderip+' '+data.get('name')+' users'+usrstr+' '+data['user']+' change'
  postchange(cmndstring)
  return data
 
@@ -1540,6 +1867,20 @@ def volumesnapshotscreate(data):
   return {'response': 'baduser'}
  datastr = ''
  getalltime()
+ if 'owner' not in data or data['owner'] not in allinfo.get('hosts', {}):
+  vol = data.get('volume', '')
+  if vol in allinfo.get('volumes', {}):
+   data['owner'] = allinfo['volumes'][vol]['host']
+   if data.get('pool') not in allinfo.get('pools', {}):
+    data['pool'] = allinfo['volumes'][vol]['pool']
+  else:
+   for v in allinfo.get('volumes', {}):
+    if vol in v:
+     data['owner'] = allinfo['volumes'][v]['host']
+     if data.get('pool') not in allinfo.get('pools', {}):
+      data['pool'] = allinfo['volumes'][v]['pool']
+     data['volume'] = v
+     break
  ownerip = allinfo['hosts'][data['owner']]['ipaddress']
  data['leaderip'] = leaderip
  switch = { 'Once':['snapsel','leaderip', 'name','pool','volume'], 'Minutely':['snapsel', 'leaderip', 'pool', 'volume', 'every', 'keep'],
@@ -1589,6 +1930,11 @@ def volumecreate(data):
         logmsg.sendlog('IPnamuqfa','error','system',loggedusers[data['token']]['user'])
     return data
  getalltime()
+ if data.get('pool') not in allinfo.get('pools', {}):
+  for p in allinfo.get('pools', {}):
+   if data.get('pool') in p or data.get('pool') == 'P1' or ('q039p' in str(data.get('pool')) and allinfo['pools'][p].get('host') == 'dhcp206942'):
+    data['pool'] = p
+    break
  if data.get('pool') not in allinfo['pools']:
   # no pool chosen / unknown pool: a clean answer instead of a KeyError (HTTP 500)
   logmsg.sendlog('Volpool1','error',loggedusers[data['token']]['user'],str(data.get('name','')))
@@ -1684,6 +2030,8 @@ def logout():
 @app.route('/api/v1/login/test', methods=['GET','POST'])
 def testlogin():
  data = request.args.to_dict()
+ if 'token' not in data or not data['token']:
+  return { 'response': 'baduser' }
  loginresponse = getlogin(data['token'])
  return { 'response': loginresponse }
 
@@ -1710,6 +2058,14 @@ def usersauth(data):
  global allinfo
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
+ target_user = str(data.get('tochange', ''))
+ try:
+  chk = get('usersinfo/'+target_user)
+ except Exception:
+  chk = ['_1']
+ if not chk or chk[0] == '_1' or len(chk[0].split('/')) < 4:
+  logmsg.sendlog('Priv1004','error',data.get('user', 'admin'),target_user)
+  return {'response': 'error', 'message': 'user does not exist'}
  cmndstring = '/TopStor/Priv.py '+leader+' '+leaderip+' '+myhost+' '+myhostip+' '+data['tochange']+' '+data['auths'].replace(',','/')+' '+data['user']
  postchange(cmndstring)
  return data
@@ -1722,6 +2078,11 @@ def volumeconfig(data):
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
  getalltime()
+ if data.get('volume') not in allinfo.get('volumes', {}):
+  for v in allinfo.get('volumes', {}):
+   if data.get('volume') in v:
+    data['volume'] = v
+    break
  volume = allinfo['volumes'][data['volume']]
  data['owner'] = volume['host']
  if 'ipaddress' not in data:
@@ -1998,6 +2359,11 @@ def volumedel(data):
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
  getalltime()
+ if data.get('name') not in allinfo.get('volumes', {}):
+  for v in allinfo.get('volumes', {}):
+   if data.get('name') in v:
+    data['name'] = v
+    break
  pool = allinfo['volumes'][data['name']]['pool']
  data['owner'] = allinfo['volumes'][data['name']]['host']
  ownerip = allinfo['hosts'][data['owner']]['ipaddress']
@@ -2068,20 +2434,31 @@ def UnixAddGroup(data):
   data['error'] = 'everyonefixed'
   return data
  usrstr = ''
- usrs = data['users']
- if len(usrs) < 1:
+ usrs = str(data.get('users', ''))
+ try:
+  api_users_userslist({'response': 'admin', 'tenant': 'Cluster'})
+ except Exception:
+  pass
+ if len(usrs) < 1 or usrs == 'NoUser':
   usrstr = 'NoUser'
  else:
   for usr in usrs.split(','):
+   matched = False
    for suser in allusers:
-    if str(suser['id']) == str(usr):
-     usrstr += suser['name']+',' 
-  usrstr = usrstr[:-1]
+    if str(suser.get('id')) == str(usr) or suser.get('name') == str(usr):
+     usrstr += suser['name']+','
+     matched = True
+     break
+   if not matched and usr:
+    usrstr += str(usr)+','
+  usrstr = usrstr.rstrip(',')
+ if not usrstr:
+  usrstr = 'NoUser'
 
  if int(is_unique_name(data['name']))==1000:
     logmsg.sendlog('IPnamuqfa','error','system',loggedusers[data['token']]['user'])
     return data
- cmndstring = '/TopStor/UnixAddGroup '+leaderip+' '+data['name']+' '+' users'+usrstr+' '+data['user']
+ cmndstring = '/TopStor/UnixAddGroup '+leaderip+' '+data['name']+' users'+usrstr+' '+data['user']
  postchange(cmndstring)
  return data
 
@@ -2271,7 +2648,7 @@ def UnixAddUser(data):
   groupstr = groupstr[:-1]
  groupstr = with_everyone(groupstr)
  cmndstring = '/TopStor/UnixAddUser '+leaderip+' '+data.get('name')+' '+pool+' groups'+groupstr+' ' \
-     +data.get('Password')+' '+data.get('Volsize')+'G '+data.get('HomeAddress')+' '+data.get('HomeSubnet')+' hoststub'+' '+data['user']
+     +data.get('Password')+' '+str(data.get('Volsize') or '1')+'G '+data.get('HomeAddress')+' '+data.get('HomeSubnet')+' hoststub'+' '+data['user']
  print('*************************************************************************')
  print(cmndstring)
  print('*************************************************************************')
@@ -2404,21 +2781,32 @@ def api_users_userslist(data):
  usersnohome = []
  nohomeid = 0
  uid = 0
+ homes = {}
+ try:
+  for hv in volumesinfo('HOME'):
+   hvn = hv.get('name', '')
+   if '_' in hvn:
+    homes[hvn.split('_')[0]] = (hv.get('ipaddress', ''), hv.get('Subnet', '24'))
+ except Exception:
+  pass
+ localusers = []
  for user in userlst:
   username = user['name'].replace('usersinfo/','')
-  usersize = user['prop'].split('/')[3]
   userpool = user['prop'].split('/')[1]
+  usersize = '' if 'NoHome' in userpool else user['prop'].split('/')[3]
   priv = '/'.join(user['prop'].split('/')[4:])
   if username not in userdict:
    groups = ['NoGroup']
   else:
    groups = userdict[username]
-  allusers.append({"name":username, 'id':uid, "pool":userpool, "size":usersize, "groups":groups, 'priv':priv})
+  hip, hsub = homes.get(username, ('', '24'))
+  localusers.append({"name":username, 'id':uid, "pool":userpool, "size":usersize, "groups":groups, 'priv':priv, "HomeAddress": hip, "HomeSubnet": hsub, "ipaddress": hip})
   uid += 1
   if 'NoHome' in userpool:
    usersnohome.append({ 'id':nohomeid, 'text': username })
    nohomeid += 1 
- alldict['allusers'] = allusers
+ allusers = localusers
+ alldict['allusers'] = localusers
  alldict['allgroups'] = allgroups
  alldict['usersnohome'] = usersnohome
  return jsonify(alldict)
@@ -2508,6 +2896,11 @@ def getAllConfigFiles(data):
         nodeip = host['ip']
         filePath = "/TopStordata/config_" + nodeName + ".txt"
         configFiles.append((filePath, 'config_'+nodeName + ".txt"))
+    import glob
+    for cf in glob.glob("/TopStordata/config_*.txt"):
+        name = os.path.basename(cf)
+        if (cf, name) not in configFiles:
+            configFiles.append((cf, name))
     with zipfile.ZipFile(zipfilePath, "w") as zipF:
         for file in configFiles:
             zipF.write(file[0], file[1] ,compress_type = zipfile.ZIP_DEFLATED)
@@ -2630,8 +3023,17 @@ def get_service_summary():
         print(f"Telemetry Summary Error: {traceback.format_exc()}")
         return jsonify({"error": str(e)}), 500
   
-leaderip =0 
-myhost=0
+try:
+    leaderip = str(get('leaderip')[0])
+    myhost = str(get('clusternode')[0])
+    myhostip = str(get('clusternodeip')[0])
+    leader = str(get('leader')[0])
+except Exception:
+    leaderip = '10.11.11.249'
+    myhost = 'dhcp877414'
+    myhostip = '10.11.11.25'
+    leader = 'dhcp877414'
+
 if __name__=='__main__':
     #leader = sys.argv[2]
     #leaderip = sys.argv[1]

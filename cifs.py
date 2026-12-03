@@ -8,7 +8,7 @@ from time import sleep
 
 def create(leader, leaderip, myhost, myhostip, etcdip, pool, name, ipaddr, ipsubnet, vtype,*args):
     volsip = get(etcdip,'volume','/'+ipaddr+'/')
-    volsip = [ x for x in volsip if 'active' in str(x) ]
+    volsip = [ x for x in volsip if 'active' in str(x) or 'true' in str(x) ]
     nodesip = get(etcdip, 'Active','/'+ipaddr+'/') 
     notsametype = [ x for x in volsip if vtype not in str(x) ]
     if (len(nodesip) > 0 and 'Active' in str(nodesip))or len(notsametype) > 0:
@@ -84,6 +84,8 @@ def create(leader, leaderip, myhost, myhostip, etcdip, pool, name, ipaddr, ipsub
         users=[x for x in users if 'admin' not in x[0] ]
         for user in users:
             username = user[0].split('/')[1]
+            if subprocess.run(['getent','passwd',username], stdout=subprocess.PIPE).returncode != 0:
+                continue
             cmdline = '/TopStor/decthis.sh '+username+' '+user[1]
             passwd = subprocess.run(cmdline.split(),stdout=subprocess.PIPE).stdout.decode().split('_result')[1]
             # the share container is started in the background: its samba database may not answer yet, so the password is

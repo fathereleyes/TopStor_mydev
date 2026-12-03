@@ -86,11 +86,7 @@ echo 2222222222222222222222222222222222222222222222
   #/TopStor/broadcast.py GroupAdd /TopStor/pump.sh UnixAddGroup_sync -d$myhost $username $userid $usergd $groupusers
   echo /TopStor/UnixChangeGroup $leaderip $username $groupusers $userreq create $pullsync
   /TopStor/UnixChangeGroup $leaderip $username $groupusers $userreq create $pullsync
-  echo s$pullsync | grep pull
-  if [ $? -eq 0 ]
-  then
-  	docker exec etcdclient /TopStor/logmsg.py Unlin1122 info $userreq $username
-  fi
+  docker exec etcdclient /TopStor/logmsg.py Unlin1122 info $userreq $username
  fi 
  ln -f /etc/passwd  /opt/passwds/passwd
  ln -f /etc/group  /opt/passwds/group
