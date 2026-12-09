@@ -3893,3 +3893,19 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   before the container start or no export at all.
 * **Fix:** `pace/closthost.sh`: right before the resume/export the owner is read again (`cpoolowner.sh of`); a pool owned by
   another node than the lost one (the take-over already has it) is logged `already taken over by â€¦ -- NOT exported` and left alone.
+
+## 105. CIFS share group members could not read each other's files — `QSD5.315` (2026-12-09) `C`
+
+* **Found by:** QC test 642 (QX-043) step 3 (id 6183), QSD5.314: qu2 (group qg1) could not `get` qu1's `a.txt` on a workgroup
+  share of qg1 (`NT_STATUS_ACCESS_DENIED`; `su qu2 -c cat` on the node refused too). Files were `-rw-r----- qu1:root`, no qg1 entry.
+* **Cause:** `VolumeCreateCIFS` gave the share group only an *access* ACL on the directory (not inherited) and a default ACL for
+  "other" only; files got group `root` (set-group-id root directory) and nothing for the share group. `VolumeChangeCIFS` used
+  another model (`chmod 2770`: sticky bit of §76 lost on a group change; `-R g:<grp>:rwx`: members could overwrite others' files).
+  `VolumeActivateCIFS` has a shell syntax error (line 41) and is not called (only commented calls): not changed.
+* **Fix (one model in both scripts):** `chmod 3770`; `g:<grp>:rwx` on the share directory; default `g:<grp>:r-x` (new files
+  inherit group READ; create mask 0644 keeps write to the owner); default `o::---`. `VolumeChangeCIFS` also gives the new group
+  `rX` on existing content and the defaults on every directory. Sticky bit keeps delete/rename to the owner (§76).
+* **Verified live (test 642 locally, all 7 steps):** qu2 reads qu1's file, delete/rename/overwrite refused, qu1 deletes his own;
+  Everyone exclusive in form and API, qu3 writes with Everyone and is denied after the change back to qg1; after a group change
+  members still read but cannot overwrite/delete others' files. Note: Samba's DOS-mode chmod sets the ACL mask to rwx and
+  "other" to r-- on new files; the share directory (other ---) keeps non-members out.
