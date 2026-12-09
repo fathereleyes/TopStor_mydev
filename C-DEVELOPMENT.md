@@ -3977,3 +3977,30 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Not changed (seen):** `SnapshotCreateHourlytrend` passes the pool name as the cron minute (`crontab`: "bad minute", the
   trend line is never installed); `VolumeChangeNFS` leaves the old address on bond0; `nfsnew.sh`/`cifs.sh` still bounce cmynode
   when they (re)build a container.
+
+## 109. A user named like a volume was made without its home; duplicate volume names were "accepted" - `QSD5.319` (2026-12-10) `C`
+
+* **Found by:** QC test 647 (QX-048) step 1 (id 6212), QSD5.318: CIFS `q048v` (stored `q048v_196171037`), then NFS/iSCSI
+  `q048v` and `users/UnixAddUser name=q048v` with a home: every reply "accepted"; the volumes were refused later by the scripts
+  (Unlin1021vv), but the unix user q048v was made, its home refused, and "Success adding user" (Unlin1022) logged: a user without
+  a home, no rollback.
+* **Cause:** no exact short-name rule. `fapi.py is_unique_name` compared the full volume name (`<name>_<digits>`), so
+  volumes/create (IPnamuqfa) and UnixAddUser ("rejected: the name is already used") never refused for a volume. `UnixAddUser`
+  used `grep -w` over the volume lines (`_` is a word character: no match); `VolumeCreateNFS/CIFS/ISCSI/HOME` used an unanchored
+  `grep $shortname` over whole etcd lines (substring and regex false positives: `q048` refused next to `q048v_<id>`, `.` a
+  wildcard). `VolumeCreateHOME` refused with a plain `exit` (status 0) and `UnixAddUser` made the user first and never checked
+  the home. `docker exec etcdclient docker exec etcdclient ... Unlin1024` (doubled) never logged Unlin1024.
+* **Fix:** `nameinuse.sh <etcd> volumes|usersinfo|usersigroup <name>`: last key component, only a trailing `_<digits>` removed
+  (`q048_1x_<id>` is `q048_1x`), `grep -qxF`, case-sensitive (`Q048V` is a different volume); `is_unique_name` uses the same
+  rule (`re.sub(r'_[0-9]+$', '', ...)`). volumes/create answers `error: nameinuse` + "rejected: the name is already used ...",
+  UnixAddUser `response: rejected`, at once. `VolumeCreateNFS/CIFS/ISCSI/HOME`, `UnixAddUser` (volumes before the unix user is
+  made; users and groups by key) and `UnixAddGroup` use `nameinuse.sh`; replicas (`<name>_repli`, targetcreatevol.sh) and
+  pull/sync copies of users skip the check as before. `VolumeCreateHOME` exits 1 on every refusal/failure and 0 on success;
+  `UnixAddUser` then removes the new user and group, writes no usersinfo/usershash, logs Unlin1020 and no Unlin1022; Unlin1024 is
+  logged (single `docker exec`) after the home exists. users/UnixAddUser resolves the home pool by the names volumes/create
+  takes (`P1`): an unresolved `P1` made the home's zfs create fail (and now the rollback).
+* **Verified live (node1, load 6-9):** test 647 all 5 steps locally: NFS/iSCSI/user `q048v` refused synchronously, no user,
+  no dataset; script layer rc 1 with Unlin1021vv/Unlin1021uv; forced home failure -> user and group removed, Unlin1020;
+  bad names refused by the guard; `q048_1x` accepted (container up); `Q048V` a distinct volume, `q048v` unchanged; after the
+  deletes NFS `q048v` accepted (NFS1007). User with home (Volpool=P1): HOMEE container up, Unlin1024 + Unlin1022, CIFS of the same
+  name refused; NFS/CIFS delete: container and dataset gone at +7.6 s / +9.0 s; 645 step 5 quota change applied.
