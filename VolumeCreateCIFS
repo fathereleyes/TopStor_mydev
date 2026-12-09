@@ -127,7 +127,9 @@ then
  if [ $? -ne 0 ];
  then
   writevtemp=`echo $writev | sed 's/\,/ /g'`
-  for grp in $writevtemp ;do  setfacl -R -m g:$grp:rwx /$DG/$name; done
+  # group: rwx on the share directory; files created later inherit READ for the group (default ACL); the sticky bit
+  # keeps delete/rename to the file's owner and create mask 0644 keeps overwrite to the owner (test 642 step 3)
+  for grp in $writevtemp ;do  setfacl -R -m g:$grp:rwx /$DG/$name; setfacl -d -m g:$grp:r-x /$DG/$name; done
  fi
  setfacl -d -m o::--- /$DG/$name
 
