@@ -2074,6 +2074,9 @@ def usersauth(data):
 # the owner).  Accepted: a bare number (GB, like volumes/create size), <n>[.<m>]K|M|G|T[B], 0/none (no quota).  Returns
 # (normalised quota, its size in GB or 0 for none) or (None, error message).
 QUOTA_UNIT = {'K': 1.0/1048576, 'M': 1.0/1024, 'G': 1.0, 'T': 1024.0}
+QUOTA_REFUSED = {'below_used': 'it is below the used space of the volume', 'bad_size': 'not a valid size',
+                 'not_filesystem': 'the volume is not a file system', 'zfs_error': 'zfs refused it',
+                 'reservation': 'the reservation of the thick volume could not follow'}
 def quota_parse(value):
  q = str(value).strip().upper()
  if q.endswith('B'):
@@ -2168,27 +2171,37 @@ def volumeconfig(data):
   print('volume',volume)
   print('owner',ownerip)
   print('33333333333333333333333333333333333333333333333#############################')
+ qkey = 'quotachange/'+data['volume']
+ if newquota != 'keep':
+  try:
+   _delleader(leaderip, qkey)
+  except Exception:
+   pass
  cmndstring = '/TopStor/VolumeChange'+data['type']+' '+leaderip+' '+datastr
  postchange(cmndstring,data['owner'])
  if newquota != 'keep':
-  # the change runs on the owner (queued): report the quota as applied only when the refreshed volume info shows it
+  # the change runs on the owner (queued): VolumeQuotaChange writes quotachange/<volume> = ok/<quota> | refused/<code> to the
+  # leader's etcd; the reply reports the quota as applied only after that answer
   data['quotarequested'] = newquota
-  applied = None
-  for _i in range(15):
-   time.sleep(2)
-   getalltime('yes')
+  answer = ''
+  for _i in range(40):
+   time.sleep(1)
    try:
-    applied = float(allinfo['volumes'][data['volume']]['quota'])
-   except (KeyError, TypeError, ValueError):
-    applied = None
-   if applied is not None and abs(applied - quotagb) <= max(0.01, quotagb*0.005):
+    answer = str(_getleader(leaderip, qkey)[0])
+   except Exception:
+    answer = ''
+   if answer.startswith('ok/') or answer.startswith('refused/'):
     break
-  if applied is not None and abs(applied - quotagb) <= max(0.01, quotagb*0.005):
+  if answer.startswith('ok/'):
    data['quota'] = newquota
    data['quotastatus'] = 'applied'
+  elif answer.startswith('refused/'):
+   data['response'] = 'error'
+   data['quotastatus'] = 'refused'
+   data['message'] = 'quota '+newquota+' not applied: '+QUOTA_REFUSED.get(answer.split('/')[1], answer.split('/')[1])
   else:
-   data['quotastatus'] = 'notapplied'
-   data['message'] = 'quota change to '+newquota+' not confirmed: volume quota is '+str(applied)+' GB (see the notifications)'
+   data['quotastatus'] = 'pending'
+   data['message'] = 'quota change to '+newquota+' is queued on '+data['owner']+' and not confirmed yet (see the notifications)'
 # z= cmndstring.split(' ')
 # msg={'req': 'Pumpthis', 'reply':z}
 # sendhost(ownerip, str(msg),'recvreply',myhost)

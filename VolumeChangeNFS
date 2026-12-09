@@ -23,7 +23,7 @@ contrun=`./privthis.sh $privilege $userreq`;
 if [[ $contrun == 'true' ]]
 then
  docker exec etcdclient /TopStor/logmsg.py VolCst01 info $userreq $name
- ./VolumeQuotaChange $DG $name $quota $userreq   # QSD5.317: apply a quota change (keep = none asked); refusals are logged
+ ./VolumeQuotaChange $DG $name $quota $userreq $leaderip   # QSD5.317: apply a quota change (keep = none asked); refusals are logged
  older=`/pace/etcdget.py $leaderip volumes $name `
  oct1=`echo $ipaddr | awk -F'.' '{print $1}'`
  oct2=`echo $ipaddr | awk -F'.' '{print $2}'`
