@@ -3909,3 +3909,22 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   Everyone exclusive in form and API, qu3 writes with Everyone and is denied after the change back to qg1; after a group change
   members still read but cannot overwrite/delete others' files. Note: Samba's DOS-mode chmod sets the ACL mask to rwx and
   "other" to r-- on new files; the share directory (other ---) keeps non-members out.
+
+## 106. Deleting one CIFS share cut the other shares of its address off for 19 s (+3 more outages) — `QSD5.316` (2026-12-09) `C`
+
+* **Found by:** QC test 643 (QX-044) step 3 (id 6190), QSD5.315: four shares stay on 10.11.11.156 after `q044a` is deleted;
+  `smbclient -L //10.11.11.156 -N` (1 s probe) listed nothing for 19 s, then three more ~8 s outages (limit 10 s).
+* **Cause 1 (`cifsremove.sh`):** it removed the address's container (`docker ps | grep <ip>`, which also matches e.g. `.15` in
+  `.156`) and recreated it by hand with an unset `$ipaddr` and the image `10.11.11.124:5000/smb` (create uses
+  `moataznegm/quickstor:smb`): the run always failed (`/root/errcifsremove`), the address stayed down until VolumeCheck.
+* **Cause 2 (`pace/VolumeCheck.py` `cifs()`/`homes()`):** every dirty share of an address ran `undockerthis.sh` + `cifs.py`; each
+  run removed the container the previous one had just built (one outage per remaining share; 12 runs for 5 creates).
+* **Cause 3 (`cifsremove.sh`, step 5):** `nmcli conn mod cmynode -ipv4.addresses <ip>` (= /32) never matched the `<ip>/24` entry:
+  the address stayed on the node after its last share was deleted (stale .153/.154/.155 in the lab).
+* **Fix:** `cifsremove.sh` finds the container by exact name `<type>-<ip>`; with shares left it rebuilds it once, at once, through
+  `cifs.sh` (same image/binds) from the remaining SUMMARY lines (the deleted dataset is no longer bind-mounted, `zfs destroy`
+  works); domain containers are left to VolumeCheck (join arguments). Last share: the profile entry with its prefix is removed.
+  `VolumeCheck.py` writes the records of all dirty shares first, then rebuilds each address once.
+* **Verified live (test 643 locally, all 5 steps):** delete outages 7 s and 6 s (1 s probe), step 3 <= 9 s, one rebuild per delete,
+  no VolumeCheck rebuild; move to .157 rebuilds .156 once; last delete removes .156 from cmynode and the container. Test 642
+  steps 1-4 still pass; step 7 (group change) explicit denial at +31 s (one rebuild; container restart via VolumeCheck unchanged).
