@@ -3949,3 +3949,31 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Verified live (test 645 locally, all 6 steps, twice):** quota 2G applied (zfs 2G, volumesinfo 2.0, writes resume);
   below-used, bad size and ISCSI refused with a message; CIFS quota change applied; thick volume (refreservation = quota)
   raised/lowered with its refreservation. UI config edits (no quota) keep the quota (zfs unchanged).
+
+## 108. Deleting an NFS volume destroyed its dataset only after +25 s; every volume delete emptied root's crontab - `QSD5.318` (2026-12-10) `C`
+
+* **Found by:** QC test 646 (QX-047) step 6 (id 6211), QSD5.317: list delete of an NFS volume (client mounted) on the 2-vCPU
+  node1 (steady load 5-8): container gone at +11.9 s, dataset at +25.4 s (limit 15 s); `crontab -l` empty afterwards.
+* **Cause 1 (order, `VolumeDeleteNFS`/`CIFS`/`HOME`):** the destroy came last: lookups, messages, etcd records, `crondelete`, the
+  container, then `nmcli conn up cmynode` (bond0 down/up, ~3 s) and `SnapShotPeriodDelete` (~9 s) before `zfs destroy` (0.4 s).
+* **Cause 2 (`crondelete`):** it filtered with the unset `$per1` (`oper1` is set): grep printed only its usage and the empty
+  output was installed as root's crontab, dropping every volume's snapshot schedule. Run before `SnapShotPeriodDelete`, it also
+  left that script no cron line to find, so the etcd `Snapperiod` keys stayed.
+* **Cause 3 (`nfsremove.sh`, `cifsremove.sh`):** the address was dropped with `nmcli conn up cmynode`, which takes bond0 down and
+  up (the node's other share addresses and iSCSI with it); `nfsremove.sh` also deleted two etcd keys twice.
+* **Fix:** `VolumeDeleteNFS`: one `zfs get` (ip:addr, ip:subnet, prot:kind), `docker rm -f` of the exact `<type>-<ip>` container
+  and `zfs destroy` right after `privthis`; then `nfsremove.sh` (etcd records, export files; last volume of the address: the
+  profile entry with its prefix is removed and `ip addr del` on the device that holds it, no `conn up`; shared address kept),
+  lookups, NFS1000, sync requests, a one-time rebuild through `nfsnew.py` when other NFS volumes share the address, and
+  `SnapShotPeriodDelete` + `crondelete` only when the destroy succeeded; NFS1001/NFS1002 as before. `VolumeDeleteCIFS`/`HOME`:
+  address/type from the dataset (etcd as fallback), `cifsremove.sh ... container` (exact name, one rebuild for shared addresses,
+  QSD5.316), destroy, `cifsremove.sh ... records` (etcd, address without bounce), then messages, periods, `crondelete`.
+  `cifsremove.sh` without the phase argument (VolumefixChangeCIFS) does both and no longer drops the volume's cron lines.
+  `crondelete`: `$oper1`, exit on an empty name or a failed `crontab -l`, removes only `/<vol>::` lines, installs only on change.
+* **Verified live (node1, load 9-12):** test 646 all 6 steps locally; step 6 twice: container +4.8/+2.3 s, dataset +6.0/+3.5 s,
+  .162 freed +11.6/+11.3 s, no bond0 deactivation. Single CIFS delete: container +1.9 s, dataset +4.5 s, address removed +10 s,
+  no bounce; 643 step 3 outage <= 9 s; a Minutely period of another volume stays in crontab and etcd through a delete and goes
+  with its own volume; 645 step 5 quota change applied; shared NFS address: rebuilt once with the remaining volume, address kept.
+* **Not changed (seen):** `SnapshotCreateHourlytrend` passes the pool name as the cron minute (`crontab`: "bad minute", the
+  trend line is never installed); `VolumeChangeNFS` leaves the old address on bond0; `nfsnew.sh`/`cifs.sh` still bounce cmynode
+  when they (re)build a container.
