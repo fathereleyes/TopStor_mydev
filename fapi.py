@@ -2693,6 +2693,14 @@ def UnixAddUser(data):
  if 'NoHome' in data['Volpool'] or '-' in data['Volpool']:
   pool = 'NoHome'
  else:
+    # the home pool by the same names volumes/create accepts (P1 = the first pool): an unknown pool name made the home's
+    # zfs create fail, which (since test 647) removes the new user again
+    getalltime()
+    if pool not in allinfo.get('pools', {}):
+        for p in allinfo.get('pools', {}):
+            if pool in p or pool == 'P1':
+                pool = p
+                break
     isvu =  int(is_valid_ip(data['HomeAddress']))+int(is_unique_ip(data['HomeAddress'],'HOME'))
     if isvu == 0:
         print('ip is valid')
