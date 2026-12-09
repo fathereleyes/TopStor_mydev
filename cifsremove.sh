@@ -35,7 +35,11 @@ cat /TopStordata/smb.$volip | grep start | grep only
 if [ $? -ne 0 ]
 then 
   docker  rm -f $resname 
-  nmcli conn mod cmynode -ipv4.addresses $volip 
+  # the profile keeps the address with its prefix (a.b.c.d/24); "-ipv4.addresses a.b.c.d" (= /32) removed nothing and the
+  # address stayed on the node after its last share was deleted (test 643 step 5)
+  for addr in `nmcli -g ipv4.addresses conn show cmynode | tr ',' ' '`; do
+   [ "${addr%/*}" = "$volip" ] && nmcli conn mod cmynode -ipv4.addresses $addr
+  done
   nmcli conn up cmynode
   rm -rf /TopStordata/smb.$volip;
 else
