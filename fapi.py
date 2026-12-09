@@ -2070,6 +2070,25 @@ def usersauth(data):
  postchange(cmndstring)
  return data
 
+# QSD5.317 (test 645 step 5): volumes/config quota=<size> changes the quota of an existing NFS/CIFS/HOME volume (VolumeQuotaChange on
+# the owner).  Accepted: a bare number (GB, like volumes/create size), <n>[.<m>]K|M|G|T[B], 0/none (no quota).  Returns
+# (normalised quota, its size in GB or 0 for none) or (None, error message).
+QUOTA_UNIT = {'K': 1.0/1048576, 'M': 1.0/1024, 'G': 1.0, 'T': 1024.0}
+def quota_parse(value):
+ q = str(value).strip().upper()
+ if q.endswith('B'):
+  q = q[:-1]
+ if q in ('0', '0G', 'NONE'):
+  return 'none', 0.0
+ if re.fullmatch(r'\d+(\.\d+)?', q):
+  q += 'G'
+ if not re.fullmatch(r'\d+(\.\d+)?[KMGT]', q):
+  return None, 'quota must be a size such as 2G, 500M, a number of GB, or none'
+ gb = float(q[:-1])*QUOTA_UNIT[q[-1]]
+ if gb <= 0:
+  return None, 'quota must be larger than 0'
+ return q, gb
+
 @app.route('/api/v1/volumes/config', methods=['GET','POST'])
 @login_required
 @audit_command
@@ -2084,6 +2103,22 @@ def volumeconfig(data):
     data['volume'] = v
     break
  volume = allinfo['volumes'][data['volume']]
+ # QSD5.317: an explicit quota is validated here and passed to VolumeChange<type> as $4; without one $4 is 'keep' (no change).
+ # It is never copied onto the cached volume record (that holds the applied quota in GB, read from zfs).
+ reqquota = data.pop('quota', None)
+ newquota, quotagb = 'keep', None
+ if reqquota is not None and str(reqquota).strip() != '':
+  if 'ISCSI' in data['type']:
+   return {'response': 'error', 'volume': data['volume'], 'message': 'changing the size of an iSCSI volume is not supported (quota not changed)'}
+  newquota, quotagb = quota_parse(reqquota)
+  if newquota is None:
+   return {'response': 'error', 'volume': data['volume'], 'message': quotagb+' (quota not changed)'}
+  try:
+   usedgb = float(volume.get('used', 0) or 0)
+  except (TypeError, ValueError):
+   usedgb = 0.0
+  if newquota != 'none' and quotagb < usedgb:
+   return {'response': 'error', 'volume': data['volume'], 'message': 'quota '+newquota+' is below the used space of the volume ('+str(round(usedgb, 2))+' GB): quota not changed'}
  data['owner'] = volume['host']
  if 'ipaddress' not in data:
    data['ipaddress'] = volume['ipaddress']
@@ -2126,13 +2161,32 @@ def volumeconfig(data):
    data['groups'] = only_everyone(data['groups'])
   for ele in data:
    volume[ele] = data[ele] 
-  datastr = volume['pool']+' '+volume['name']+' '+str(volume['quota'])+' '+volume['groups']+' '+volume['ipaddress']+' '+str(volume['Subnet'])+' '+volume['statusmount']+' '+volume['host']+' '+volume['user']
+  datastr = volume['pool']+' '+volume['name']+' '+newquota+' '+volume['groups']+' '+volume['ipaddress']+' '+str(volume['Subnet'])+' '+volume['statusmount']+' '+volume['host']+' '+volume['user']
   print('33333333333333333333333333333333333333333333333#############################')
   print('volume',volume)
   print('owner',ownerip)
   print('33333333333333333333333333333333333333333333333#############################')
  cmndstring = '/TopStor/VolumeChange'+data['type']+' '+leaderip+' '+datastr
  postchange(cmndstring,data['owner'])
+ if newquota != 'keep':
+  # the change runs on the owner (queued): report the quota as applied only when the refreshed volume info shows it
+  data['quotarequested'] = newquota
+  applied = None
+  for _i in range(15):
+   time.sleep(2)
+   getalltime('yes')
+   try:
+    applied = float(allinfo['volumes'][data['volume']]['quota'])
+   except (KeyError, TypeError, ValueError):
+    applied = None
+   if applied is not None and abs(applied - quotagb) <= max(0.01, quotagb*0.005):
+    break
+  if applied is not None and abs(applied - quotagb) <= max(0.01, quotagb*0.005):
+   data['quota'] = newquota
+   data['quotastatus'] = 'applied'
+  else:
+   data['quotastatus'] = 'notapplied'
+   data['message'] = 'quota change to '+newquota+' not confirmed: volume quota is '+str(applied)+' GB (see the notifications)'
 # z= cmndstring.split(' ')
 # msg={'req': 'Pumpthis', 'reply':z}
 # sendhost(ownerip, str(msg),'recvreply',myhost)

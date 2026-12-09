@@ -1,0 +1,82 @@
+#!/bin/sh
+# QSD5.317 (test 645 step 5): change the quota of an EXISTING filesystem volume (NFS, CIFS, HOME). Until now a quota was only
+# set at create; volumes/config accepted 'quota' and passed it to VolumeChange<type>, which ignored it.
+# usage: VolumeQuotaChange <pool> <volume> <quota> [<user>]
+#  quota: keep or empty = no change (what volumes/config sends when the request has no 'quota');
+#         a bare number = GB (like volumes/create size); <n>[.<m>]K|M|G|T[B]; 0, 0G or none = no quota
+#  It refuses a quota below what the volume uses now, because the volume would be full at once.
+#  A thick volume (refreservation = old quota) stays thick: on a raise the quota is set first, then the refreservation; on a
+#  lower the refreservation goes first. A refreservation/reservation above a new lower quota is lowered to it first.
+#  rc 0 = applied or nothing to change, rc 1 = refused or failed. The result line goes to /TopStordata/quotachange.<volume>.
+pool=$1
+name=$2
+quota=$3
+userreq=${4:-system}
+ds=$pool/$name
+res=/TopStordata/quotachange.$name
+
+logit() { docker exec etcdclient /TopStor/logmsg.py "$@" >/dev/null 2>&1; }
+fail() {
+ echo "refused $quota: $1" > $res
+ echo "VolumeQuotaChange $ds: refused $quota: $1"
+ logit VolQfa01 error $userreq $name $quota
+ exit 1
+}
+tobytes() {   # 2G / 1.5T / 512M / 100K -> bytes
+ echo "$1" | awk '{ u=substr($0,length($0)); n=substr($0,1,length($0)-1)+0;
+  m=1; if(u=="K")m=1024; if(u=="M")m=1048576; if(u=="G")m=1073741824; if(u=="T")m=1099511627776; printf "%.0f\n", n*m }'
+}
+zget() { /sbin/zfs get -Hp -o value $1 $ds 2>/dev/null; }
+
+case "$quota" in ''|keep|KEEP) exit 0 ;; esac
+q=`echo "$quota" | tr 'a-z' 'A-Z' | sed 's/B$//'`
+if [ "$q" = "0" ] || [ "$q" = "0G" ] || [ "$q" = "NONE" ]; then
+ q=none
+elif echo "$q" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then
+ q="${q}G"
+elif ! echo "$q" | grep -Eq '^[0-9]+(\.[0-9]+)?[KMGT]$'; then
+ fail "not a size (use e.g. 2G, 500M, a number of GB, or none)"
+fi
+[ "`zget type`" = "filesystem" ] || fail "$ds is not a filesystem volume here"
+
+oldq=`zget quota`; oldq=${oldq:-0}
+used=`zget used`; used=${used:-0}
+refres=`zget refreservation`; refres=${refres:-0}
+resv=`zget reservation`; resv=${resv:-0}
+if [ "$q" = "none" ]; then newb=0; else newb=`tobytes $q`; fi
+[ "$q" != "none" ] && [ "$newb" -le 0 ] && fail "quota must be larger than 0"
+if [ "$newb" = "$oldq" ]; then
+ echo "ok $q (unchanged)" > $res
+ echo "VolumeQuotaChange $ds: quota already $q"
+ exit 0
+fi
+if [ "$q" != "none" ] && [ "$newb" -lt "$used" ]; then
+ fail "below the used space of the volume ($used bytes)"
+fi
+thick=no
+[ "$refres" -gt 0 ] && [ "$refres" = "$oldq" ] && thick=yes
+err=/TopStordata/quotachange.$name.err
+if [ "$q" = "none" ]; then
+ /sbin/zfs set quota=none $ds 2>$err || fail "zfs: `cat $err`"
+elif [ "$oldq" -eq 0 ] || [ "$newb" -gt "$oldq" ]; then
+ /sbin/zfs set quota=$q $ds 2>$err || fail "zfs: `cat $err`"
+ if [ "$thick" = "yes" ]; then
+  if ! /sbin/zfs set refreservation=$q $ds 2>$err; then
+   /sbin/zfs set quota=$oldq $ds
+   fail "thick volume, refreservation not raised (quota left at $oldq bytes): `cat $err`"
+  fi
+ fi
+else
+ if [ "$thick" = "yes" ] || [ "$refres" -gt "$newb" ]; then
+  /sbin/zfs set refreservation=$q $ds 2>$err || fail "zfs refreservation: `cat $err`"
+ fi
+ if [ "$resv" -gt "$newb" ]; then
+  /sbin/zfs set reservation=$q $ds 2>$err || fail "zfs reservation: `cat $err`"
+ fi
+ /sbin/zfs set quota=$q $ds 2>$err || fail "zfs: `cat $err`"
+fi
+rm -f $err
+echo "ok $q" > $res
+echo "VolumeQuotaChange $ds: quota $oldq -> $q (thick=$thick)"
+logit VolQsu01 info $userreq $name $q
+exit 0

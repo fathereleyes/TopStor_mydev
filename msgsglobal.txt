@@ -340,6 +340,8 @@ Replivol1000:0: : from :: Receiving new snapshot for volume : from partner :
 Replidf1000:0: : from :: Receiving new Snapshot for volume : from partner :
 VolCst01:1: : from ::  Start changing volume : access properties
 VolCsu01:1: : from ::  Success changing volume : access properties
+VolQsu01:1: : from ::  Success changing the quota of volume : to :
+VolQfa01:2: : from ::  Problem changing the quota of volume : to : (below used space, bad size or zfs error)
 Volrst01:1: : from ::  Start try to delete volume : 
 NFS1000:1: : from ::  Deleting volume :
 NFS1001:1: : from :: Problem occurred while deleting volume :

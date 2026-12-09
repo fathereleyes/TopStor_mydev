@@ -39,6 +39,7 @@ then
  fi
  echo $pDG $name $quota $writev $ipaddr $ipsubnet $myhost $userreq $extraparms>> /root/volchange
  docker exec etcdclient /TopStor/logmsg.py VolCst01 info $userreq $name
+ ./VolumeQuotaChange $DG $name $quota $userreq   # QSD5.317: apply a quota change (keep = none asked); refusals are logged
  echo name=$name
  myhost=`hostname -s`
  older=`ETCDCTL_API=3 /pace/etcdget.py $etcd volumes $name `
