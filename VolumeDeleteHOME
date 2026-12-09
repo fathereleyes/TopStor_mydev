@@ -12,7 +12,8 @@ privilege=$pro;
 contrun=`./privthis.sh $privilege $userreq`;
 if [[ $contrun == 'true' ]]
 then
- # the share container first (cifsremove.sh: removed, or rebuilt once with the remaining shares), the dataset right after it,
+ # the share container first (cifsremove.sh container: removed, or rebuilt once with the remaining shares), the dataset right
+ # after it, then cifsremove.sh records,
  # the bookkeeping and the snapshot periods after the destroy (test 646 step 6: the destroy waited for the lookups, the
  # etcd records, a cmynode bounce and SnapShotPeriodDelete). Address and type from the dataset (one zfs call; the etcd
  # record as before when the dataset has none).
@@ -40,11 +41,13 @@ then
  vtype=`/TopStor/etcdget.py $etcd volume $volname | awk -F'/' '{print $2}'`
  fi
  echo ip=$ipaddr type=$vtype
- /TopStor/cifsremove.sh $leaderip $pDG $volname $ipaddr $vtype 2>/root/errcifsremove
+ /TopStor/cifsremove.sh $leaderip $pDG $volname $ipaddr $vtype container 2>/root/errcifsremove
  echo /sbin/zfs destroy -rf $pDG/$volname
  /sbin/zfs unmount -f $pDG/$volname
  /sbin/zfs destroy -rf $pDG/$volname
  destroyed=$?
+ # etcd records and (last share of the address) the address, without a cmynode bounce
+ /TopStor/cifsremove.sh $leaderip $pDG $volname $ipaddr $vtype records 2>>/root/errcifsremove
  if [ -z "$looked" ]; then
         myhost=`docker exec etcdclient /TopStor/etcdgetlocal.py clusternode`
         myhostip=`docker exec etcdclient /TopStor/etcdgetlocal.py clusternodeip`

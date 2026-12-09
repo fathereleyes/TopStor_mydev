@@ -7,13 +7,16 @@ pool=`echo $@ | awk '{print $2}'`
 vol=`echo $@ | awk '{print $3}'`
 volip=`echo $@ | awk '{print $4}'`
 vtype=`echo $@ | awk '{print $5}'`
+phase=`echo $@ | awk '{print $NF}'`   # container | records (VolumeDelete*: the dataset is destroyed between them); else both
+case $phase in container|records) ;; *) phase=both;; esac
 echo $@ > /root/`basename "$0"`
 lastshare=''
 
-# the share container is handled first (removed, or rebuilt with the remaining shares), the etcd bookkeeping after it: the
-# caller destroys the dataset right after this script (test 646 step 6). The volume's cron lines are dropped by the delete
+# the share container is handled first (removed, or rebuilt with the remaining shares), the etcd bookkeeping after it; the
+# delete scripts run the two phases separately and destroy the dataset in between (test 646 step 6). The volume's cron lines are dropped by the delete
 # scripts after SnapShotPeriodDelete (crondelete here left SnapShotPeriodDelete no line to find, so the etcd periods stayed,
 # and an address change through VolumefixChangeCIFS must not drop the volume's schedules).
+if [ $phase != records ]; then
 rm -rf /TopStordata/smb.${volip}.new
 echo vol = $vol
 /TopStor/delblock.py start${vol}_only stop${vol}_only /TopStordata/smb.$volip  ;
@@ -54,6 +57,10 @@ else
   /TopStor/cifs.sh $resname $mounts $volip $ipsubnet $ctype > /root/cifsremoverun.log 2>&1
  fi
 fi
+fi
+if [ $phase != container ]; then
+# records phase alone: the container phase removed smb.<ip> with the last share of the address
+[ $phase = records ] && [ ! -f /TopStordata/smb.$volip ] && lastshare=1
 docker exec etcdclient /TopStor/logqueue.py `basename "$0"` running $userreq
 /TopStor/etcddel.py $leaderip vol $vol
 /TopStor/etcddel.py $leaderip replivol $vol
@@ -73,3 +80,4 @@ if [ -n "$lastshare" ]; then
  done
 fi
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq
+fi
