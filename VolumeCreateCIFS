@@ -9,6 +9,7 @@ if [ $? -eq 0 ];
 then
  shortname=`echo $shortname | awk -F'_repli' '{print $1}'`
  name=$shortname
+ repli=repli   # a replica (targetcreatevol.sh -> createmyvol.py) keeps the name of its source: no duplicate-name check
 else
  nameid=$RANDOM$RANDOM
  name=${shortname}_$nameid
@@ -54,19 +55,18 @@ then
  	fi
 
 	docker exec etcdclient /TopStor/logqueue.py VolumeCreateCIFS start $userreq 
- /pace/etcdget.py $etcd volumes --prefix | grep $shortname
- if [ $? -eq 0 ];
+ # exact short-name match (nameinuse.sh), not a substring grep over whole etcd lines (test 647)
+ if [ -z "$repli" ] && /TopStor/nameinuse.sh $etcd volumes "$shortname"
  then
   docker exec etcdclient /TopStor/logmsg.py Unlin1021vv warning $userreq $shortname
   docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq 
-  exit
+  exit 1
  fi
- /pace/etcdget.py $etcd usersinfo --prefix | grep $shortname
- if [ $? -eq 0 ];
+ if [ -z "$repli" ] && /TopStor/nameinuse.sh $etcd usersinfo "$shortname"
  then
-  docker exec etcdclient /TopStor/logmsg.py Unlin1021vu warning $userreq $name
+  docker exec etcdclient /TopStor/logmsg.py Unlin1021vu warning $userreq $shortname
   docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq 
-  exit
+  exit 1
  fi
  echo privileged $name >> /root/volcreate
  echo afterusersinfo >> /root/volcreate

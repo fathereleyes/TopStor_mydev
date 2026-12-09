@@ -68,15 +68,17 @@ then
 		if [ $? -ne 0 ]
 		then
  
- 			/pace/etcdget.py $etcd volumes --prefix | grep -w $username
+ 			# exact names (nameinuse.sh): a volume is <name>_<digits>, and "grep -w" took the "_" for a word character, so a
+ 			# user q048v was made next to the volume q048v_<id> (test 647); checked BEFORE the unix user is made
+ 			/TopStor/nameinuse.sh $etcd volumes "$username"
 	 		if [ $? -eq 0 ];
  			then
  				docker exec etcdclient /TopStor/logmsg.py Unlin1021uv warning $userreq $username
-  				docker exec etcdclient/TopStor/logqueue.py `basename "$0"` finish $userreq 
-  				exit
+  				docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq
+  				exit 1
  			fi
-		
- 			./etcdget.py $etcd user --prefix | grep -w $username 
+
+ 			/TopStor/nameinuse.sh $etcd usersinfo "$username" || /TopStor/nameinuse.sh $etcd usersigroup "$username"
  			if [ $? -eq 0 ];
  			then
   				docker exec etcdclient /TopStor/logmsg.py Unlin1021uu warning $userreq $username
@@ -128,10 +130,21 @@ then
  	echo $homePool | grep 'NoHome'
  	if [ $? -ne 0 ];
  	then
-		docker exec etcdclient docker exec etcdclient /TopStor/logmsg.py Unlin1024 info  $userreq $username $homedir
   		echo hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-  		echo /TopStor/VolumeCreateHOME $leaderip $homePool $username $size $username $HomeAddr $HomeSubnet active $userreq $myhost $userreq 
-  		/TopStor/VolumeCreateHOME $leaderip $homePool $username $size $username $HomeAddr $HomeSubnet active $userreq $myhost $userreq 
+  		echo /TopStor/VolumeCreateHOME $leaderip $homePool $username $size $username $HomeAddr $HomeSubnet active $userreq $myhost $userreq
+  		/TopStor/VolumeCreateHOME $leaderip $homePool $username $size $username $HomeAddr $HomeSubnet active $userreq $myhost $userreq
+  		if [ $? -ne 0 ]
+  		then
+  			# the home was refused (name in use, home already there) or not made: no user without its home (test 647).
+  			# VolumeCreateHOME logged why; remove the unix user made above, write nothing to etcd, no Unlin1022
+  			echo UnixAddUser: home of "$username" not created, removing the user
+  			userdel -f $username
+  			groupdel $username 2>/dev/null
+  			docker exec etcdclient /TopStor/logmsg.py Unlin1020 error $userreq $username
+  			docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq
+  			exit 1
+  		fi
+		docker exec etcdclient /TopStor/logmsg.py Unlin1024 info  $userreq $username $homedir
   		echo hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 	fi
  fi

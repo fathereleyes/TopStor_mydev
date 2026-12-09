@@ -41,7 +41,7 @@ echo 2222222222222222222222222222222222222222222222
  echo s$pullsync | grep pull
  if [ $? -ne 0 ]
  then
- 			/pace/etcdget.py $leaderip volumes --prefix | grep -w $username
+ 			/TopStor/nameinuse.sh $leaderip volumes "$username"   # exact short name of <name>_<digits> (test 647)
  			if [ $? -eq 0 ];
  			then
   				docker exec etcdclient /TopStor/logmsg.py Unlin1021gv warning $userreq $username

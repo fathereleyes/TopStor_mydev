@@ -66,19 +66,20 @@ then
   if [ -n "$current_pool" ] && [ "$current_pool" != "NoHome" ]; then
    docker exec etcdclient /TopStor/logmsg.py Unlin1028 warning $userreq $shortname $current_pool
    docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq
-   exit
+   exit 1
   fi
  fi
  
  echo $pullrepli | grep repli
  if [ $? -ne 0 ];
  then
- 	/pace/etcdget.py $etcd volumes --prefix | grep $shortname
- 	if [ $? -eq 0 ];
+ 	# exact short-name match (nameinuse.sh), not a substring grep over whole etcd lines (test 647);
+ 	# exit 1 on every refusal: UnixAddUser checks it and removes the user it has just made
+ 	if /TopStor/nameinuse.sh $etcd volumes "$shortname"
  	then
   		docker exec etcdclient /TopStor/logmsg.py Unlin1021vv warning $userreq $shortname
   		docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq
-  		exit
+  		exit 1
  	fi
  fi
  usermod -d /$DG/$name $shortname
@@ -98,8 +99,8 @@ then
  then
   echo here5 >> /root/volcreate
   docker exec etcdclient /TopStor/logmsg.py NFS1006 error $userreq $DG/$name
-  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq 
-  exit
+  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq
+  exit 1
  fi
  /sbin/zfs set prot:kind=HOMEE $DG/$name
  /sbin/zfs set ip:addr=$ipaddr $DG/$name
@@ -156,4 +157,5 @@ then
  /TopStor/SnapshotCreateHourlytrend $leaderip $DG $name 0 24 7 system
  docker exec etcdclient /TopStor/logmsg.py NFS1007 info $userreq $DG/$name
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq
+ exit 0
 fi

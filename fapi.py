@@ -152,7 +152,10 @@ def is_unique_name(name):
         try:
             u_keys = [x[0].split('/')[1] for x in get('usersinfo', '--prefix') if len(x[0].split('/')) > 1]
             g_keys = [x[0].split('/')[1] for x in get('usersigroup', '--prefix') if len(x[0].split('/')) > 1]
-            v_keys = [x[0].split('/')[-1] for x in get('volumes', '--prefix') if len(x[0].split('/')) > 1]
+            # a volume is stored as <name>_<digits> (VolumeCreate* add a random id): compare its short name, the last key component
+            # without that numeric suffix, exactly and case-sensitively (test 647: q048v never matched q048v_196171037).
+            # The scripts use the same rule (nameinuse.sh).
+            v_keys = [re.sub(r'_[0-9]+$', '', x[0].split('/')[-1]) for x in get('volumes', '--prefix') if len(x[0].split('/')) > 1]
             if name in u_keys or name in g_keys or name in v_keys:
                 print("Invalid Name:", name)
                 return 1000
@@ -1928,6 +1931,8 @@ def volumecreate(data):
         logmsg.sendlog('IPadduqfa','error','system',loggedusers[data['token']]['user'])
     else:
         logmsg.sendlog('IPnamuqfa','error','system',loggedusers[data['token']]['user'])
+        data['error'] = 'nameinuse'
+        data['response'] = 'rejected: the name is already used by a volume, a user or a group'
     return data
  getalltime()
  if data.get('pool') not in allinfo.get('pools', {}):
@@ -2704,6 +2709,7 @@ def UnixAddUser(data):
  if int(is_unique_name(data['name']))==1000:
     logmsg.sendlog('IPnamuqfa','error','system',loggedusers[data['token']]['user'])
     data['adduser'] = 'rejected: the name is already used by a user, a group or a volume'
+    data['response'] = 'rejected'
     return data
     
  grps = data.get('groups') or ''
