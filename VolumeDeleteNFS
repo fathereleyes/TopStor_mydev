@@ -12,6 +12,34 @@ privilege=$pro;
 contrun=`./privthis.sh $privilege $userreq`;
 if [[ $contrun == 'true' ]]
 then
+ # the volume's address/subnet/type in ONE zfs call, then the share container and the dataset go at once (test 646 step 6:
+ # the dataset was destroyed only after the etcd bookkeeping, a cmynode bounce and the snapshot-period cleanup, +25 s on a
+ # busy node). The bookkeeping below does not need the container or the dataset.
+ zprops=`/sbin/zfs get -H -o property,value ip:addr,ip:subnet,prot:kind $DG/$name`
+ ipaddr=`echo "$zprops" | awk '$1=="ip:addr" {print $2}'`
+ ipsubnet=`echo "$zprops" | awk '$1=="ip:subnet" {print $2}'`
+ vtype=`echo "$zprops" | awk '$1=="prot:kind" {print $2}'`
+ echo ip=$ipaddr subnet=$ipsubnet type=$vtype
+ # the container of this address by its exact name (<type>-<address>; a grep on the address also matches .15 in .156)
+ resname=''
+ if [ -n "$ipaddr" ] && [ "$ipaddr" != '-' ]; then
+  resname=`docker ps -a --format '{{.Names}}' | awk -v ip="-$ipaddr" 'length($0)>length(ip) && substr($0,length($0)-length(ip)+1)==ip' | head -1`
+  [ -n "$resname" ] || resname=$vtype'-'$ipaddr
+  docker rm -f $resname
+ fi
+ echo /sbin/zfs destroy -rf $pDG/$volname 
+ /sbin/zfs unmount -f $pDG/$volname 
+ /sbin/zfs destroy -rf $pDG/$volname 
+ destroyed=$?
+ # other NFS volumes on the same address: they lost their container with it; their address stays (nfsremove.sh) and the
+ # container is rebuilt once below with the remaining volumes (nfsnew.py, the create path; the leader's records, where this
+ # volume is already deleted)
+ shared=''
+ if [ -n "$resname" ]; then
+  shared=`/sbin/zfs get -H -o name,value -t filesystem ip:addr 2>/dev/null | awk -v ip="$ipaddr" -v me="$pDG/$volname" '$2==ip && $1!=me {n++} END {if (n>0) print "shared"}'`
+ fi
+ # etcd records, export files and (last volume of the address) the address itself, without a cmynode bounce
+ /TopStor/nfsremove.sh $leaderip $pDG $volname $ipaddr $ipsubnet $vtype ${shared:-last} 2>/root/errcifsremove
 	myhost=`docker exec etcdclient /TopStor/etcdgetlocal.py clusternode`
 	myhostip=`docker exec etcdclient /TopStor/etcdgetlocal.py clusternodeip`
 	leader=`docker exec etcdclient /TopStor/etcdgetlocal.py leader`
@@ -27,19 +55,19 @@ then
  echo etcd=$etcd
  docker exec etcdclient /TopStor/logmsg.py NFS1000 info $userreq $pDG/$volname
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` running $userreq
- ipaddr=`zfs get -H ip:addr $DG/$name | awk '{print $3}'`
- ipsubnet=`zfs get -H ip:subnet $DG/$name | awk '{print $3}'`
- vtype=`zfs get -H prot:kind $DG/$name | awk '{print $3}'`
- echo ip=$ipaddr
  stamp=`date +%s`
  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/${pDG}_$name/request volumes_$stamp
  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/${pDG}_$name/request/$leader volumes_$stamp
- /TopStor/nfsremove.sh $leaderip $pDG $volname $ipaddr $ipsubnet $vtype 2>/root/errcifsremove
- /TopStor/SnapShotPeriodDelete $leaderip $volname $userreq
- echo /sbin/zfs destroy -rf $pDG/$volname 
- /sbin/zfs unmount -f $pDG/$volname 
- /sbin/zfs destroy -rf $pDG/$volname 
- if [ $? -ne 0  ]; then
+ if [ -n "$shared" ]; then
+  /TopStor/nfsnew.py $leader $leaderip $myhost $myhostip $leaderip $pDG $volname $ipaddr $ipsubnet NFS > /root/nfsremoverebuild.log 2>&1
+ fi
+ # the snapshot periods of the volume only when it is really gone (they stay while the dataset exists); crondelete after
+ # SnapShotPeriodDelete (in nfsremove.sh it ran first and left it no cron line to find, so the etcd periods stayed behind)
+ if [ $destroyed -eq 0 ]; then
+  /TopStor/SnapShotPeriodDelete $leaderip $volname $userreq
+  /TopStor/crondelete $volname
+ fi
+ if [ $destroyed -ne 0  ]; then
    docker exec etcdclient /TopStor/logmsg.py NFS1001 error $userreq $volname
    echo /sbin/zfs destroy -rf $pDG/$volname >/root/errorVolumeDeleteCIFS
    docker exec etcdclient /TopStor/logqueue.py `basename "$0"` stop $userreq

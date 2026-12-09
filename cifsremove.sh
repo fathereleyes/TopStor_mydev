@@ -8,14 +8,12 @@ vol=`echo $@ | awk '{print $3}'`
 volip=`echo $@ | awk '{print $4}'`
 vtype=`echo $@ | awk '{print $5}'`
 echo $@ > /root/`basename "$0"`
+lastshare=''
 
-docker exec etcdclient /TopStor/logqueue.py `basename "$0"` running $userreq
-/TopStor/etcddel.py $leaderip vol $vol
-/TopStor/etcddel.py $leaderip replivol $vol
-/TopStor/etcddel.py $leaderip size $vol 
-#/TopStor/deltolocal.py size $vol 
-#/TopStor/deltolocal.py vol $vol 
-/TopStor/crondelete $vol
+# the share container is handled first (removed, or rebuilt with the remaining shares), the etcd bookkeeping after it: the
+# caller destroys the dataset right after this script (test 646 step 6). The volume's cron lines are dropped by the delete
+# scripts after SnapShotPeriodDelete (crondelete here left SnapShotPeriodDelete no line to find, so the etcd periods stayed,
+# and an address change through VolumefixChangeCIFS must not drop the volume's schedules).
 rm -rf /TopStordata/smb.${volip}.new
 echo vol = $vol
 /TopStor/delblock.py start${vol}_only stop${vol}_only /TopStordata/smb.$volip  ;
@@ -35,12 +33,7 @@ cat /TopStordata/smb.$volip | grep start | grep only
 if [ $? -ne 0 ]
 then 
   docker  rm -f $resname 
-  # the profile keeps the address with its prefix (a.b.c.d/24); "-ipv4.addresses a.b.c.d" (= /32) removed nothing and the
-  # address stayed on the node after its last share was deleted (test 643 step 5)
-  for addr in `nmcli -g ipv4.addresses conn show cmynode | tr ',' ' '`; do
-   [ "${addr%/*}" = "$volip" ] && nmcli conn mod cmynode -ipv4.addresses $addr
-  done
-  nmcli conn up cmynode
+  lastshare=1
   rm -rf /TopStordata/smb.$volip;
 else
  # other shares stay on this address (test 643 step 3): rebuild the container ONCE, right away, through the create path
@@ -61,6 +54,22 @@ else
   /TopStor/cifs.sh $resname $mounts $volip $ipsubnet $ctype > /root/cifsremoverun.log 2>&1
  fi
 fi
+docker exec etcdclient /TopStor/logqueue.py `basename "$0"` running $userreq
 /TopStor/etcddel.py $leaderip vol $vol
 /TopStor/etcddel.py $leaderip replivol $vol
+/TopStor/etcddel.py $leaderip size $vol 
+#/TopStor/deltolocal.py size $vol 
+#/TopStor/deltolocal.py vol $vol 
+if [ -n "$lastshare" ]; then
+ # the last share of the address: drop just this address. The profile keeps it with its prefix (a.b.c.d/24; "-ipv4.addresses
+ # a.b.c.d" = /32 removed nothing, test 643 step 5); live it is deleted from the device that holds it. `nmcli conn up cmynode`
+ # took bond0 down and up for this (test 646: cut the node's other addresses and iSCSI).
+ for addr in `nmcli -g ipv4.addresses conn show cmynode | tr ',' ' '`; do
+  [ "${addr%/*}" = "$volip" ] && nmcli conn mod cmynode -ipv4.addresses $addr
+ done
+ ip -o -4 addr show | awk -v a="$volip" '{split($4,p,"/"); if (p[1]==a) print $2, $4}' | while read dev cidr; do
+  echo ip addr del $cidr dev ${dev%@*}
+  ip addr del $cidr dev ${dev%@*}
+ done
+fi
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` finish $userreq
