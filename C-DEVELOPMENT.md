@@ -3928,3 +3928,24 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Verified live (test 643 locally, all 5 steps):** delete outages 7 s and 6 s (1 s probe), step 3 <= 9 s, one rebuild per delete,
   no VolumeCheck rebuild; move to .157 rebuilds .156 once; last delete removes .156 from cmynode and the container. Test 642
   steps 1-4 still pass; step 7 (group change) explicit denial at +31 s (one rebuild; container restart via VolumeCheck unchanged).
+
+## 107. volumes/config accepted a quota change and never applied it - `QSD5.317` (2026-12-09) `C`
+
+* **Found by:** QC test 645 (QX-046) step 5 (id 6204), QSD5.316: `volumes/config volume=<q046a> type=NFS quota=2G` replied
+  `"quota": "2G"`, but `zfs get quota` stayed 1G and the full volume kept refusing writes (EDQUOT).
+* **Cause:** `fapi.py volumeconfig()` copied the request onto the cached volume record and passed `quota` as `$4` to
+  `VolumeChange{NFS,CIFS,HOME}`, which read it and never used it (their only `zfs set` calls are ip:addr, ip:subnet,
+  status:mount, prot:kind); a quota was set only at create. Without `quota` in the request `$4` was the cached GB float.
+* **Fix:** new `VolumeQuotaChange <pool> <vol> <quota> <user> <leaderip>`, called by the three `VolumeChange*` scripts right
+  after `VolCst01`: normalises like `VolumeCreate*` (bare number = GB, K/M/G/T, 0/none = no quota), `keep` = no change,
+  refuses a quota below what the volume uses (used minus its own refreservation), keeps a thick volume thick (raise: quota then
+  refreservation; lower: refreservation/reservation first), logs `VolQsu01`/`VolQfa01` (msgsglobal.txt) and writes
+  `quotachange/<vol>` = `ok/<quota>` | `refused/<code>` to the leader's etcd. `volumeconfig()` validates the value, refuses a
+  quota below `used` and any quota for ISCSI ("changing the size of an iSCSI volume is not supported"; no zvol resize) with
+  `response: error` + `message`, sends `keep` when the request has no quota (UI edits never touch the quota), and waits up to
+  40 s for the etcd answer: `quota` + `quotastatus: applied` only when applied, `refused` -> error with the reason, else
+  `quotastatus: pending`. volumesinfo shows the new quota after the usual putzpool run. ProxyReplicate reads `quota -Hp`
+  (bytes), unchanged format.
+* **Verified live (test 645 locally, all 6 steps, twice):** quota 2G applied (zfs 2G, volumesinfo 2.0, writes resume);
+  below-used, bad size and ISCSI refused with a message; CIFS quota change applied; thick volume (refreservation = quota)
+  raised/lowered with its refreservation. UI config edits (no quota) keep the quota (zfs unchanged).
