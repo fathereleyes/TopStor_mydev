@@ -41,6 +41,7 @@ fi
 
 oldq=`zget quota`; oldq=${oldq:-0}
 used=`zget used`; used=${used:-0}
+ubr=`zget usedbyrefreservation`; used=`expr $used - ${ubr:-0}`   # a thick volume's used counts its own refreservation
 refres=`zget refreservation`; refres=${refres:-0}
 resv=`zget reservation`; resv=${resv:-0}
 if [ "$q" = "none" ]; then newb=0; else newb=`tobytes $q`; fi

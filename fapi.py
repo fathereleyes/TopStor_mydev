@@ -2115,6 +2115,8 @@ def volumeconfig(data):
    return {'response': 'error', 'volume': data['volume'], 'message': quotagb+' (quota not changed)'}
   try:
    usedgb = float(volume.get('used', 0) or 0)
+   # a thick volume's used counts its own refreservation: data + snapshots (MB) is what must fit (VolumeQuotaChange checks exactly)
+   usedgb = min(usedgb, (float(volume.get('referenced', 0) or 0)+float(volume.get('usedbysnapshots', 0) or 0))/1024)
   except (TypeError, ValueError):
    usedgb = 0.0
   if newquota != 'none' and quotagb < usedgb:
