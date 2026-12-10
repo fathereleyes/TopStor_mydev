@@ -88,6 +88,13 @@ fi
  # call waits for the node-wide targetcli lock, which the node's disk loops hold often: one call per change took 1-2 minutes).
  # The LUN is not re-created, so sessions of initiators that stay are not cut. Otherwise (new address, LUN missing) the LUN is
  # made again as before (delzfsvolumetarget + addzfsvolumeastarget.sh per initiator).
+ # the node firewall opens only 3260 for iSCSI (docker_setup): a portal on another port is unreachable until its port is opened
+ # (live and permanent; nothing is reloaded, no other port is closed)
+ if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1
+ then
+  firewall-cmd --query-port=$portalport/tcp >/dev/null 2>&1 || firewall-cmd --add-port=$portalport/tcp
+  firewall-cmd --permanent --query-port=$portalport/tcp >/dev/null 2>&1 || firewall-cmd --permanent --add-port=$portalport/tcp
+ fi
  tpgls=`targetcli ls iscsi/$tgt/tpg1 2>/dev/null`
  st=/TopStordata/volchange.$name.state
  cmds=/TopStordata/volchange.$name.tcli
