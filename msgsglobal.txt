@@ -199,6 +199,7 @@ Partst04:1: : from :: Node : booting with ip : as a cluster node please wait ...
 Partsu04:2: : from :: Node : booted with ip : as a cluster node.
 Partst05:2: : from :: Node : raised alert that some node is down
 Partsu05:0: : from :: Node : is taking action due to lost node
+Partfa05:2: : from :: Node : did not take over, the leader : still answers on the network
 Partst06:0: : from :: started checking and syncing this partner active pools 
 Partsu06:0: : from :: finished checking and syncing this partner active pools 
 Partnerst01:0: : from :: Start pushing cluster users, groups,...etc. to the partner receiver : 

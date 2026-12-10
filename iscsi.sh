@@ -11,9 +11,8 @@ ipaddr=`echo $@ | awk '{print $3}'`
 ipsubnet=`echo $@ | awk '{print $4}'`
 vtype=`echo $@ | awk '{print $5}'`
 #docker rm -f $resname
-nmcli conn mod cmynode -ipv4.addresses ${ipaddr}/$ipsubnet
-nmcli conn mod cmynode +ipv4.addresses ${ipaddr}/$ipsubnet
-nmcli conn up cmynode
+# the share address, live and in the profile, without `nmcli conn up cmynode` (it bounced bond0, test 649 step 1)
+/TopStor/shareipadd.sh $ipaddr $ipsubnet
 enpdev='enp0s8'
 portalport=`echo $@ | awk '{print $6}'`
 targetiqn=`echo $@ | awk '{print $7}'`

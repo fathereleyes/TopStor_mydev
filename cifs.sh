@@ -13,9 +13,8 @@ echo name $resname >> /root/cifstmp
 echo mounts $mounts >> /root/cifstmp
 echo ip and subnet $ipaddr $ipsubnet >> /root/cifstmp
 docker rm -f $resname
-nmcli conn mod cmynode -ipv4.addresses ${ipaddr}/$ipsubnet
-nmcli conn mod cmynode +ipv4.addresses ${ipaddr}/$ipsubnet
-nmcli conn up cmynode
+# the share address, live and in the profile, without `nmcli conn up cmynode` (it bounced bond0: test 649 step 1)
+/TopStor/shareipadd.sh $ipaddr $ipsubnet
 echo $vtype | grep '_' 
 if [ $? -ne 0 ];
 then
@@ -66,15 +65,18 @@ else
 	if [ $? -eq 0 ];
 	then
 		echo iamhere
-		nmcli conn modify cmynode ipv4.dns $domainsrvi,$mydns
-		echo nmcli conn modify cmynode ipv4.dns $domainsrvi,$mydns
+		newdns=$domainsrvi,$mydns
 	else
 		echo no dns
-		nmcli conn modify cmynode ipv4.dns $domainsrvi
-		echo nmcli conn modify cmynode ipv4.dns $domainsrvi
+		newdns=$domainsrvi
 	fi
-	nmcli conn up cmynode
- 	sync
+	# persist the domain DNS in the profile only: the share container gets /TopStordata/resolv_$wrkgrp, the host needs
+	# nothing live. `nmcli conn up cmynode` here re-activated bond0 a second time per create (test 649 step 1), and the
+	# host-wide sync that followed it can block on a busy pool. Unchanged DNS = no profile write at all.
+	if [ "`nmcli -g ipv4.dns conn show cmynode 2>/dev/null`" != "$newdns" ]; then
+		nmcli conn modify cmynode ipv4.dns $newdns
+		echo nmcli conn modify cmynode ipv4.dns $newdns
+	fi
  	adminpass=`echo $adminpass | sed 's/\@\@sep/\//g'`
  	adminpass=`/TopStor/decthis.sh $domain $adminpass | awk -F'_result' '{print $2}' `
  	docker run -d  $mounts --privileged --rm --add-host "${membername}.$domain ${membername}":$ipaddr  \

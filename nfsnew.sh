@@ -22,24 +22,11 @@ echo name $resname >> /root/nfstmp
 echo mounts $mounts >> /root/nfstmp
 echo ip and subnet $ipaddr $ipsubnet >> /root/cifstmp
 docker rm -f $resname
-nmcli conn mod cmynode -ipv4.addresses ${ipaddr}/$ipsubnet
-echo nmcli conn mod cmynode -ipv4.addresses ${ipaddr}/$ipsubnet
-nmcli conn up cmynode
-counter=20
-while [ $counter -gt 1 ];
-do
-	netstat -ant | grep $ipaddr
-	if [ $? -eq 0 ];
-	then
-		counter=$((counter-1))
-		sleep 1
-	else
-		counter=0
-	fi
-done
+# the share address, live and in the profile, without `nmcli conn up cmynode`: the old remove + conn up + wait + add +
+# conn up bounced bond0 twice per create (node ip and cluster ip gone for ~3 s each; the member took the cluster over,
+# test 649 step 1). An address already on the device stays (no network work on a re-run).
+/TopStor/shareipadd.sh $ipaddr $ipsubnet
 flag=0
-nmcli conn mod cmynode +ipv4.addresses ${ipaddr}/$ipsubnet
-nmcli conn up cmynode
 	writes2=${writes#_vol_}
 	while [[ $writes2 == *_vol_* ]]; do
 		current_volinfo=${writes2%%_vol_*}
