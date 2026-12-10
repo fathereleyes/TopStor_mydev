@@ -4112,3 +4112,43 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   the disk loop toggling auto_add_mapped_luns); after an ISCSI delete the owner's local etcd keeps the volume key 3-4 min, so a
   re-create with the same name is refused meanwhile; a create with a port other than 3260 is not opened in firewalld (nor on a
   take-over node); node1 `targetcli saveconfig` fails on a corrupt 2023 backup file.
+
+## 113. iSCSI CHAP was ignored and never enforced; the secret was printed in logs, dumps, etcd and API answers - `QSD5.323` (2026-12-10) `C`
+
+* **Found by:** QC test 653 (QX-054) step 2 (id 6250), QSD5.322: a LUN created with `chapuser=q054chap chappas=<secret>` answered
+  `chapuser: MoatazNegm`; the ACL of the initiator had no userid/password, the tpg had `authentication=0`, a login without CHAP
+  worked; the requested secret was in flask_stdout.log, the built-in secret in info/commandlog, volumesinfo, etcd and /root dumps.
+* **Cause:** `fapi.py` volumes/create and volumes/config overwrote chapuser/chappas with a fixed built-in pair;
+  `addzfsvolumeastarget.sh` set `authentication=0` and put the pair on the tpg (only used for demo-mode ACLs, never checked);
+  `print(data)`, record_command params (`chappas` has no "pass"), the werkzeug request line (query string), the positional
+  argument dumps and etcd/iscsi.<vol> all carried the value; volumesinfo returned `chappas`.
+* **Fix:** `fapi.py`: `chap_check` (both or neither; `[A-Za-z0-9._:@-]`; chappas 12-16; refused with `error: invalid character`
+  / `invalid length` / `chapincomplete`, nothing queued); `chap_mixcheck` (all LUNs of one address share tpg1 and its one
+  authentication switch: an address carries only CHAP LUNs of one chapuser or only no-CHAP LUNs, else `chapmix`); the secret is
+  encrypted at once (`openssl enc -aes-256-ctr -pbkdf2`, secret on stdin, key in the environment) and travels only as
+  `chapE_<base64url>` in the chappas slot; no CHAP = `NoCHAP` in both slots (positions never shift). volumes/config: no CHAP
+  fields = keep; chappas alone = new secret, chapuser alone = new user, both empty = CHAP off. Answers carry `chap: true/false` and
+  `chapuser`, never chappas (create, config, volumesinfo; info/commandlog drops chappas/pass params and masks commands also for old
+  entries). Masked: request prints, /TopStordata/volcreate, tempdata, cmdaudit (mode 600), werkzeug request log
+  (`chappas|*pass*|token=***`), receiver dumps (/root/recv, recvpump, sendhostparam: `chapE_***`).
+  `pace/iscsichap.sh` (new): `store` keeps the encrypted form root-only in `/<pool>/.chap.<volume>` (600; moves with the pool on a
+  take-over) and returns the placeholder `CHAPset`, which is all that etcd, `/<pool>/iscsi.<volume>` and every later argument
+  carry; `apply` writes the ACL userid/password, `authentication=1`, `generate_node_acls=0` straight to configfs with the shell's
+  printf (targetcli logs every command line), clears the tpg-level pair; no CHAP = ACL credentials NULL, `authentication=0`.
+  Called by addzfsvolumeastarget.sh (create, activation, slow change path) and VolumeChangeISCSI's fast path (then one saveconfig).
+  VolumeDeleteISCSI removes the .chap file. /root/volcreateiscsi, addzfsvol, iscsiparam, volchange, cifspytmp: chap slot masked, 600.
+  **Compatibility:** a record whose chappas is not `CHAPset` (every LUN made before, with the built-in pair) is a LUN without CHAP
+  (VolumeActivateISCSI normalises it to NoCHAP), so existing initiators keep logging in; the built-in pair is never enforced; the
+  record is rewritten with the placeholder on its next change. Replica LUNs (createmyvol.py) are made with NoCHAP. Old copies of
+  the built-in value in etcd history and old cmdaudit.log lines on disk are not removed by code. VolumeActivateISCSI's pool-only
+  branch read chapuser/chappas from fields 8/9 (now 7/8, as the other branch).
+* **Verified live (test 653 locally, all 6 steps on 6c196c0c):** create with CHAP -> ACL userid q054chap, password = the secret
+  (sha compare), authentication=1; right CHAP login works, wrong secret 2/1, no CHAP refused (kernel: AuthMethod None not
+  acceptable); config chappas=<new> -> new works, old 2/1; `;` / `'` in chappas or chapuser (config and create) -> `invalid
+  character`, nothing changed. The secrets were found in no node file (/TopStordata /root /var/log /etc/target /pace /TopStor
+  /tmp), no ps args, no etcd volumes/log/volchange key, no API answer. CHAP off/on via config works. Regression: test 650 (no-CHAP
+  LUN create, initiator add/remove, port 3261), test 652 (two LUNs one portal), NFS/CIFS create+delete without bond0 bounce.
+* **Open (not changed here):** node1 `targetcli saveconfig` still fails (corrupt 2023 backup), so its saveconfig.json holds no ACL;
+  where saveconfig works the ACL password is in /etc/target/saveconfig.json (600, LIO's own config). The create path's duplicate
+  mapped_lun (entry 112) was seen again on the second LUN of an address. `info/login` and other endpoints still `print(data)`
+  with passwords (outside this fix).
