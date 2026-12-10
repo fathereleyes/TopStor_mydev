@@ -4220,3 +4220,28 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   both ONLINE) - the "own pool only" rule for former legs fixes that; a returning former leg is now listed with zfslabel=<pool>.
 * **Open:** the old stale label sets of P1 (17863...) and of the lost 19G pool (10355..., 9165...) stay on lab disks and are
   (correctly) not free until a user clears them; the lost pool's etcd keys (ActPool/poolnxt/pools pdhcp1212628996) remain.
+
+## 116. S3 Buckets page: 404 every 10 s, red banner, no pools; an S3 create was "accepted" with no backend; dead legacy asset links - `QSD5.326` (2026-12-11) `C`
+
+* **Found by:** QC test 657 (QX-058) step 1 (id 6272), QSD5.325: `#/volumes/s3` showed "Failed to synchronize with buckets API",
+  an empty Storage Pool list, and the console logged `GET /api/v1/volumes/S3/volumesinfo 404` every 10 s plus 17 static 404s.
+* **Cause:** fapi had volumesinfo routes for CIFS/ISCSI/NFS/HOME only. QS3Buckets.jsx loaded the S3 list, pools and groups in one
+  `Promise.all`, so the 404 emptied the pool list. There is no S3/MinIO backend (no `VolumeCreateS3`), yet volumes/create queued
+  `/TopStor/VolumeCreate<type>` for any type and answered with the request echo (refused today only by accident: the page sends no
+  `ipaddress`, so the answer was "missing parameter: ipaddress", shown raw). The page treated only baduser/fail/error as failure.
+  index.html linked AdminLTE/jQuery/select2/fontawesome/inputmask/Qmain.css/QuickStor.css files the build does not ship, and
+  App/QLogin/Sidebar used "Quickstor icon/logo.png" images that exist nowhere.
+* **Fix:** fapi: `volumes/S3/volumesinfo` (GET/POST, login_required/audit_command, read-only key list) answers `allvolumes: []`,
+  `s3available: false`, a message. `volume_type_refusal()`: volumes/create of a type that is not CIFS/CIFSdom/NFS/ISCSI/HOME or has
+  no `/TopStor/VolumeCreate<type>` is refused in `_guard_before` BEFORE the required-parameter check and again at the top of
+  volumecreate: `{response: error, error: notsupported, message: "S3 bucket volumes are not supported on this system: nothing
+  created"}`, nothing queued; volumedel/volumeactive/config with type S3 get the same refusal ("nothing changed"). UI: pools,
+  groups and stats load with `Promise.allSettled`; `s3available: false` shows a neutral "S3 not available: ..." note (no red
+  banner); the form is `noValidate` so the page's own "Select a storage pool ..." / "Complete all required bucket fields ..."
+  messages appear; a failed create (error/fail/reject/baduser) toasts "Failed to create S3 bucket volume: <reason>" and adds no
+  row. index.html: legacy links removed (RunningNodes already checks `window.$`; in production they never loaded), empty favicon;
+  the missing logo images are replaced by a text mark.
+* **Verified live (2 VirtualBox nodes, round b657i11-local):** UI rebuilt on both nodes with the product command (asset
+  index-DenoI0G4.js served); all 5 steps of test 657 pass through the page; after the create attempt no dataset, etcd key, .160
+  address, MinIO process or port 9000 on either node. Regression: CIFS/NFS/ISCSI (no CHAP)/HOME create and delete cleanly; the
+  login, nodes, users, groups, CIFS, NFS, Home, iSCSI, S3, snapshots, disk groups and API keys pages load with a clean console.
