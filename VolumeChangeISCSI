@@ -91,11 +91,13 @@ fi
  tpgls=`targetcli ls iscsi/$tgt/tpg1 2>/dev/null`
  st=/TopStordata/volchange.$name.state
  cmds=/TopStordata/volchange.$name.tcli
- echo "$tpgls" | awk '/o- acls/{s="a"} /o- luns/{s="l"} /o- portals/{s="p"}
-  s=="a" && /Mapped LUNs/ {acl=$2; print "ACL", acl}
-  s=="a" && /o- mapped_lun/ {b=""; for (i=1;i<=NF;i++) if ($i ~ /^block\//) b=$i; print "MAP", acl, $2, b}
-  s=="l" && /o- lun[0-9]/ {b=""; for (i=1;i<=NF;i++) if ($i ~ /^\[?block\//) b=$i; sub(/^\[/,"",b); print "LUN", $2, b}
-  s=="p" && /o- [0-9.]+:[0-9]+ / {print "PORTAL", $2}' > $st
+ # (nm = the name after "o-": the tree lines start with a varying number of "|")
+ echo "$tpgls" | awk '{nm=""; b=""; for (i=1;i<NF;i++) if ($i=="o-") {nm=$(i+1); break}; for (i=1;i<=NF;i++) if ($i ~ /^\[?block\//) {b=$i; sub(/^\[/,"",b)}}
+  nm=="acls" {s="a"} nm=="luns" {s="l"} nm=="portals" {s="p"}
+  s=="a" && /Mapped LUNs/ {acl=nm; print "ACL", acl}
+  s=="a" && nm ~ /^mapped_lun[0-9]+$/ {print "MAP", acl, nm, b}
+  s=="l" && nm ~ /^lun[0-9]+$/ {print "LUN", nm, b}
+  s=="p" && nm ~ /^[0-9.]+:[0-9]+$/ {print "PORTAL", nm}' > $st
  if [ "$oldipaddr" = "$ipaddr" ] && grep -q -x "LUN lun[0-9]* block/$bs" $st
  then
   : > $cmds
