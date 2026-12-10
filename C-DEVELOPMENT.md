@@ -4152,3 +4152,33 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   where saveconfig works the ACL password is in /etc/target/saveconfig.json (600, LIO's own config). The create path's duplicate
   mapped_lun (entry 112) was seen again on the second LUN of an address. `info/login` and other endpoints still `print(data)`
   with passwords (outside this fix).
+
+## 114. Home folders: no home for an existing user, silent refusals, no userhomechange route, address change lost the share - `QSD5.324` (2026-12-10) `C`
+
+* **Found by:** QC test 655 (QX-056) step 2 (id 6262), QSD5.323: "Provision New Home Folder" for the existing user q056u2 (no
+  home) answered `{error: nameinuse}`, nothing was created and the page reset the form without a message.
+* **Cause:** `fapi.py` volumes/create ran `is_unique_name()` for HOME too; users count as "in use", and a home is made FOR a user,
+  so every home of an existing user was refused. IP refusals of volumes/create and volumes/config returned the request without an
+  error (silent "success"). `users/userhomechange` (called by the Users page) did not exist (404). The Home Folders page sent
+  `active=Yes`; cifs.py starts only `active` shares, so a home made there had no address and no share container. VolumeChangeHOME:
+  VolumefixChangeCIFS (cifsremove.sh) deletes `/<pool>/smb.<vol>` with the old share, the sed then found no file and
+  VolumeActivateHome started nothing: after an address change the home had neither the old nor the new address. VolumeDeleteHOME
+  left usersinfo/<user> naming the pool. ipCheck.js saw prot `HOMEE` as its own kind, so home-with-home was refused in the form.
+* **Fix:** fapi: `home_name_check` for HOME (user must exist `nouser`, have no home `hashome`, no volume/group of the name
+  `nameinuse`); NFS/CIFS/ISCSI keep is_unique_name. Every volumes/create refusal answers `error` + `message` (+ `rejected: ...`),
+  `nopool` too; volumes/config address refusal answers `response: error` (`badip`/`ipinuse`) + message. HOME `active` yes/true ->
+  `active`. New `users/userhomechange` (HOME privilege, user with a home, Volsize via quota_parse + used-space check, HomeAddress
+  via is_valid_ip + is_unique_ip HOME, applied by the volumes/config body `volumeconfig_apply` = VolumeChangeHOME; usersinfo size
+  updated after the quota is confirmed; in APIKEY_NEVER). userlist reads the home's address and quota from the home volume.
+  VolumeChangeHOME: the share is rebuilt only when address/subnet change, from sharecifs.txt + cifs.py as in VolumeCreateHOME.
+  VolumeDeleteHOME: usersinfo pool back to NoHome after the destroy (only while the record still names that pool).
+  UI: QHomeFolders shows the server's refusal and keeps the form, sends `active`, and reports per-row failures of Submit;
+  QUsers marks a refused or failed userhomechange row as failed (no optimistic update); ipCheck maps HOME* to HOME.
+* **Deploy note:** the served UI is `/topstorweb/build_react` (httpd DocumentRoot), built on the leader by docker_setup.sh with
+  `quickstor-ui:latest npm run build` only when `/TopStordata/uibuilt_<last 10 of TopStor HEAD>` is missing. A bundle deploy
+  without a setup does not rebuild it: run that same docker command and touch the marker (done here on both nodes).
+* **Verified live (test 655 locally, all 6 steps):** create for q056u2 (P1, 2G, .156): usersinfo names P1, SMB login works;
+  address rules in the form; Home Folders address .155 -> .157 (old address and container gone, share and SMB on .157); Users page
+  quota 1 -> 3 G applied (zfs, usersinfo, list) and .158 refused with the row failed; home delete leaves the user (NoHome, listed
+  in usersnohome, SMB login works); Users row shows .157 / 3G. Regression: HOME for a user with a home `hashome`, NFS with a user
+  name `nameinuse`, CIFS/NFS/ISCSI (no CHAP) create + delete.
