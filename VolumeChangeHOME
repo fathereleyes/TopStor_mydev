@@ -59,8 +59,13 @@ then
 echo /pace/etcdput.py $leaderip volumes/HOMEE/$myhost/$DG/$name $DG/$name/no/yes/$writev/administrator/yes/$oldipaddr/${oldipsubnet}$extraparms/$active >> /root/volchange
  oldipaddr=`zfs get -H ip:addr $DG/$name | awk '{print $3}'`
  oldipsubnet=`zfs get -H ip:subnet $DG/$name | awk '{print $3}'`
- /TopStor/VolumefixChangeCIFS $leaderip $pDG $name HOMEE $oldipaddr $userreq
- /TopStor/VolumeDockerChange.py /$DG/$name $ipaddr
+ # QSD5.324 (test 655 step 4): the share moves only when the address or subnet changes (a quota change leaves it alone)
+ ipchanged=''
+ if [ "$oldipaddr" != "$ipaddr" ] || [ "$oldipsubnet" != "$ipsubnet" ]; then
+  ipchanged=1
+  /TopStor/VolumefixChangeCIFS $leaderip $pDG $name HOMEE $oldipaddr $userreq
+  /TopStor/VolumeDockerChange.py /$DG/$name $ipaddr
+ fi
  ETCDCTL_API=3 /pace/etcddel.py $leaderip volumes $name
  echo ETCDCTL_API=3 /pace/etcdput.py $leaderip volumes/HOMEE/$myhost/$DG/$name $DG/$name/no/yes/$writev/administrator/yes/$ipaddr/${ipsubnet}$extraparms/$active
  ETCDCTL_API=3 /pace/etcdput.py $leaderip volumes/HOMEE/$myhost/$DG/$name $DG/$name/no/yes/$writev/administrator/yes/$ipaddr/${ipsubnet}$extraparms/$active
@@ -69,15 +74,38 @@ echo /pace/etcdput.py $leaderip volumes/HOMEE/$myhost/$DG/$name $DG/$name/no/yes
  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/${DG}_$name/request/$leader volumes_$stamp
  echo checkkkkkkkkkkkkkkkkkkkkkkkkking
  ETCDCTL_API=3 /pace/etcdget.py $leaderip volumes $name
- sed -i "s/$oldipaddr/$ipaddr/g" /$DG/smb.$name
- sed -i "s/$oldipsubnet/$ipsubnet/g" /$DG/smb.$name
  /sbin/zfs set ip:addr=$ipaddr $DG/$name
  /sbin/zfs set ip:subnet=$ipsubnet $DG/$name
  /sbin/zfs set status:mount=$active $DG/$name
 
-
- #/pace/broadcasttolocal.py volumes/HOME/$myhost/$DG/$name $DG/$name/no/yes/$writev/administrator/yes/$ipaddr/$ipsubnet 
- /TopStor/VolumeActivateHome vol=$name user=$userreq
+ if [ -n "$ipchanged" ]; then
+  # QSD5.324 (test 655 step 4a): VolumefixChangeCIFS (cifsremove.sh) removed the share of the old address together with the
+  # volume's smb.<name>, so the sed on /$DG/smb.$name found no file and VolumeActivateHome started nothing: the home had no
+  # address and no share. The share is made again for the new address the way VolumeCreateHOME makes it (smb.<name> from
+  # sharecifs.txt, then cifs.py: the HOMEE container of the address with every home of that address, and the address).
+  shortname=`echo ${name} | rev | cut -d_ -f2- | rev`
+  yes | cp sharecifs.txt /TopStordata/smb.${name}
+  sed -i "s/Vtype/HOMEE/g"  /TopStordata/smb.${name}
+  sed -i "s/Rpool/$DG/g"  /TopStordata/smb.${name}
+  sed -i "s/Rname/$name/g"  /TopStordata/smb.${name}
+  sed -i "s/Rreadv/no/g"  /TopStordata/smb.${name}
+  sed -i "s/Rbrows/yes/g"  /TopStordata/smb.${name}
+  sed -i "s/Rwritev/$writev/g"  /TopStordata/smb.${name}
+  sed -i "s/Radmin/administrator/g"  /TopStordata/smb.${name}
+  sed -i "s/Rwritea/yes/g"  /TopStordata/smb.${name}
+  sed -i "s/Ripadd/$ipaddr/g"  /TopStordata/smb.${name}
+  sed -i "s/Ripsub/$ipsubnet/g"  /TopStordata/smb.${name}
+  sed -i "s/SHORTNAME/$shortname/g"  /TopStordata/smb.${name}
+  sed -i "s/NAMECIFS/$name/g"  /TopStordata/smb.${name}
+  sed -i "s/POOL/$DG/g" /TopStordata/smb.${name}
+  sed -i "s/Yes/yes/g" /TopStordata/smb.${name}
+  sed -i "s/\@everyone/$writev/g" /TopStordata/smb.${name}
+  sed -i "s/IPADDRESS/$ipaddr/g" /TopStordata/smb.${name}
+  sed -i "s/IPSUBNET/$ipsubnet/g" /TopStordata/smb.${name}
+  sed -i "s/ACTIVE/$active/g" /TopStordata/smb.${name}
+  yes | cp /TopStordata/smb.$name /$DG/
+  /TopStor/cifs.py $leader $leaderip $myhost $myhostip $etcd $DG $name $ipaddr $ipsubnet HOMEE
+ fi
  /pace/putzpool.py 
  /TopStor/logmsg.py VolCsu01 info $userreq $name
  echo ready ;
