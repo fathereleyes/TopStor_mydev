@@ -274,6 +274,7 @@ APIKEY_READ = ('/api/v1/volumes/connections', '/api/v1/software/versions', '/api
                '/api/v1/volumes/stats', '/api/v1/volumes/volumelist', '/api/v1/tenants/tenantinfo', '/api/v1/volumes/poolsinfo',
                '/api/v1/volumes/snapshots/snapshotsinfo', '/api/v1/volumes/CIFS/volumesinfo', '/api/v1/volumes/ISCSI/volumesinfo',
                '/api/v1/volumes/NFS/volumesinfo', '/api/v1/volumes/HOME/volumesinfo', '/api/v1/volumes/volumesinfo',
+               '/api/v1/volumes/S3/volumesinfo',
                '/api/v1/pools/poolsinfo', '/api/v1/info/onedaylog', '/api/v1/info/logs', '/api/v1/info/commandlog',
                '/api/v1/info/cversion', '/api/v1/info/notification', '/api/v1/info/summary', '/api/v1/volumes/grouplist',
                '/api/v1/groups/grouplist', '/api/v1/users/userauths', '/api/v1/partners/partnerlist',
@@ -742,6 +743,26 @@ SHELLSAFE_KEYS = {'name', 'pool', 'volume', 'owner', 'type', 'alias', 'nodeName'
 _SHELL_BAD = re.compile(r'[;|&$`<>\\"\'\n\r\x00*?(){}\[\]]|\.\.')
 _PATH_BAD_KEYS = {'name', 'pool', 'volume', 'owner', 'alias', 'username', 'tenant', 'receiver'}
 
+# QSD5.326 (test 657 step 4): volume types this system can create. Any other type (the S3 Buckets page sends 'S3'; there is no
+# S3/MinIO backend and no /TopStor/VolumeCreateS3) used to be queued as /TopStor/VolumeCreate<type> and answered like an accepted
+# request. Such a request is refused honestly, before anything is checked or queued; volumedel/volumeactive/config of S3 likewise.
+VOLUME_CREATE_TYPES = ('CIFS', 'CIFSdom', 'NFS', 'ISCSI', 'HOME')
+VOLUME_TYPE_PATHS = ('/api/v1/volumes/create', '/api/v1/volumes/volumedel', '/api/v1/volumes/volumeactive', '/api/v1/volumes/config')
+
+def volume_type_refusal(path, vtype):
+    # None when the type may go on, else the refusal dict (response error, error notsupported, nothing queued)
+    vtype = str(vtype or '').strip()
+    if not vtype or path not in VOLUME_TYPE_PATHS:
+        return None
+    if path == '/api/v1/volumes/create':
+        if vtype in VOLUME_CREATE_TYPES and os.path.exists('/TopStor/VolumeCreate'+vtype):
+            return None
+    elif vtype.upper() != 'S3':
+        return None
+    what = 'S3 bucket volumes' if vtype.upper() == 'S3' else vtype+' volumes'
+    return {'response': 'error', 'error': 'notsupported', 'type': vtype,
+            'message': what+' are not supported on this system: nothing '+('created' if path.endswith('/create') else 'changed')}
+
 def _err(msg, **kw):
     d = {'response': 'error', 'message': msg}
     d.update(kw)
@@ -781,6 +802,9 @@ def _guard_before():
     token = str(args.get('token', ''))
     if path in ('/api/v1/login', '/api/v1/login/test', '/api/v1/logout') or not _token_ok(token):
         return None          # login_required answers baduser in its own format
+    refusal = volume_type_refusal(path, args.get('type'))
+    if refusal:
+        return jsonify(refusal)
     req = REQUIRED_PARAMS.get(path, ())
     if path == '/api/v1/volumes/snapshots/create':
         req = ['snapsel'] + SNAPSEL_REQUIRED.get(args.get('snapsel'), 'volume pool').split()
@@ -1811,6 +1835,16 @@ def volumeshomeinfo(data):
  volumes = volumesinfo('HOME') 
  return jsonify({'allvolumes':volumes})
 
+# QSD5.326 (test 657 step 1): the S3 Buckets page polls this; the route did not exist (404 every 10 s, red banner, no pools).
+# There is no S3/MinIO backend: an empty list and s3available false, so the page can say so instead of failing.
+@app.route('/api/v1/volumes/S3/volumesinfo', methods=['GET','POST'])
+@login_required
+@audit_command
+def volumess3info(data):
+ if 'baduser' in data['response']:
+      return {'response': 'baduser'}
+ return jsonify({'allvolumes': [], 's3available': False, 'message': 'S3 bucket service is not available on this system'})
+
 @app.route('/api/v1/volumes/volumesinfo', methods=['GET','POST'])
 @login_required
 @audit_command
@@ -2069,6 +2103,9 @@ def volumecreate(data):
  global allinfo, myhost
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
+ refusal = volume_type_refusal('/api/v1/volumes/create', data.get('type'))
+ if refusal:
+  return refusal
  datastr = ''
  datatype = ip_context(data['type'], data.get('domname',''))
  # QSD5.324 (test 655 step 2): a home folder is made FOR an existing user, so its name is a user name by definition:
