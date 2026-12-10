@@ -55,8 +55,15 @@ then
    then
     targetcli /iscsi delete iqn.2016-03.com.$ipdom:data
     targetcli saveconfig
-    nmcli conn mod cmynode -ipv4.addresses ${iscsiip}/${iscsisub:-24}
-    nmcli conn up cmynode
+    # QSD5.322 (test 650 cleanup): drop just this address, from the profile and live, as nfsremove.sh/cifsremove.sh do;
+    # `nmcli conn up cmynode` took bond0 down and up (owner node, every last-LUN delete) and cut the node and cluster addresses
+    for addr in `nmcli -g ipv4.addresses conn show cmynode | tr ',' ' '`; do
+     [ "${addr%/*}" = "$iscsiip" ] && echo nmcli conn mod cmynode -ipv4.addresses $addr && nmcli conn mod cmynode -ipv4.addresses $addr
+    done
+    ip -o -4 addr show | awk -v a="$iscsiip" '{split($4,p,"/"); if (p[1]==a) print $2, $4}' | while read dev cidr; do
+     echo ip addr del $cidr dev ${dev%@*}
+     ip addr del $cidr dev ${dev%@*}
+    done
    fi
   fi
   stamp=`date +%s`
