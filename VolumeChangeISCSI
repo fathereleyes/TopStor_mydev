@@ -71,42 +71,89 @@ fi
  sed -i "s/CHAPPAS/$chappas/g" /TopStordata/iscsi.${name}
  sed -i "s/ACTIVE/$active/g" /TopStordata/iscsi.${name}
  yes | cp /TopStordata/iscsi.${name} /$DG/
- /pace/delzfsvolumetarget $DG $name $userreq
  tgt=iqn.2016-03.com.`echo $ipaddr | sed 's/\.//g'`:data
- # the node ACLs of this address's target that are not in the new list and map no other LUN (this volume's LUN went with its
- # backstore just above) are deleted: a removed initiator must not log in any more
- targetcli ls iscsi/$tgt/tpg1/acls 1 2>/dev/null | awk '/Mapped LUNs/ {n=$NF; gsub(/[^0-9]/,"",n); print $2, n}' | while read acl nluns
- do
-  echo ",$initiators," | grep -q ",$acl," && continue
-  if [ "$nluns" = "0" ]; then
-   echo targetcli iscsi/$tgt/tpg1/acls delete $acl
-   targetcli iscsi/$tgt/tpg1/acls delete $acl
-  fi
- done
- # for the sentinel addzfsvolumeastarget.sh makes the backstore, the LUN and the portal again and no ACL (targetcli refuses the
- # sentinel as an initiator name): no initiator reaches the LUN, and etcd/zfs keep the sentinel so the list shows it
- for i in $(echo $initiators | sed "s/,/ /g")
- do
-#pdhcp2524812990 pool1is_250024055 10.11.11.11 3263 iqn.1991-05.com.microsoft:desktop-jckvhk3 MoatazNegm MezoAdmin
-  echo /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser '***'
-  /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser $chappas
- done
+ disk=`ls -l /dev/zvol/$DG/$name | awk -F'/' '{print $NF}'`
+ bs=$disk-$myhost-$name
  # a changed port: the old portal of this address goes when no other LUN of the address still uses that port
+ oldportfree=no
  if [ "$oldipaddr" = "$ipaddr" ] && [ -n "$oldport" ] && [ "$oldport" != "-" ] && [ "$oldport" != "$portalport" ]
  then
-  inuse=0
+  oldportfree=yes
   for o in `zfs get -H -o name,value -t volume ip:addr | awk -v ip=$ipaddr '$2==ip {print $1}' | grep -v -x "$DG/$name"`
   do
-   [ "`zfs get -H -o value ip:portalport $o`" = "$oldport" ] && inuse=1
+   [ "`zfs get -H -o value ip:portalport $o`" = "$oldport" ] && oldportfree=no
   done
-  if [ $inuse -eq 0 ]; then
+ fi
+ # Same address and the LUN already in its target: only the differences are applied, in ONE targetcli session (every targetcli
+ # call waits for the node-wide targetcli lock, which the node's disk loops hold often: one call per change took 1-2 minutes).
+ # The LUN is not re-created, so sessions of initiators that stay are not cut. Otherwise (new address, LUN missing) the LUN is
+ # made again as before (delzfsvolumetarget + addzfsvolumeastarget.sh per initiator).
+ tpgls=`targetcli ls iscsi/$tgt/tpg1 2>/dev/null`
+ st=/TopStordata/volchange.$name.state
+ cmds=/TopStordata/volchange.$name.tcli
+ echo "$tpgls" | awk '/o- acls/{s="a"} /o- luns/{s="l"} /o- portals/{s="p"}
+  s=="a" && /Mapped LUNs/ {acl=$2; print "ACL", acl}
+  s=="a" && /o- mapped_lun/ {b=""; for (i=1;i<=NF;i++) if ($i ~ /^block\//) b=$i; print "MAP", acl, $2, b}
+  s=="l" && /o- lun[0-9]/ {b=""; for (i=1;i<=NF;i++) if ($i ~ /^\[?block\//) b=$i; sub(/^\[/,"",b); print "LUN", $2, b}
+  s=="p" && /o- [0-9.]+:[0-9]+ / {print "PORTAL", $2}' > $st
+ if [ "$oldipaddr" = "$ipaddr" ] && grep -q -x "LUN lun[0-9]* block/$bs" $st
+ then
+  : > $cmds
+  for acl in `awk '$1=="ACL" {print $2}' $st`
+  do
+   echo ",$initiators," | grep -q ",$acl," && continue
+   # not in the new list: unmap this LUN; an ACL left with no LUN is deleted (a removed initiator must not log in any more)
+   mine=`awk -v a=$acl -v b=block/$bs '$1=="MAP" && $2==a && $4==b {print $3}' $st`
+   for m in $mine; do echo "/iscsi/$tgt/tpg1/acls/$acl delete $m" >> $cmds; done
+   [ `awk -v a=$acl '$1=="MAP" && $2==a' $st | wc -l` -eq `echo $mine | wc -w` ] && echo "/iscsi/$tgt/tpg1/acls delete $acl" >> $cmds
+  done
+  # the sentinel adds no ACL: no initiator reaches the LUN, and etcd/zfs keep the sentinel so the list shows it
+  for i in `echo $initiators | sed "s/,/ /g"`
+  do
+   [ "$i" = "$nomap" ] && continue
+   grep -q -x "ACL $i" $st || echo "/iscsi/$tgt/tpg1/acls create $i" >> $cmds
+   if ! awk -v a=$i -v b=block/$bs '$1=="MAP" && $2==a && $4==b' $st | grep -q .
+   then
+    used=" `awk -v a=$i '$1=="MAP" && $2==a {sub("mapped_lun","",$3); print $3}' $st | tr '\n' ' '` "
+    n=0; while echo "$used" | grep -q " $n "; do n=$((n+1)); done
+    echo "/iscsi/$tgt/tpg1/acls/$i create mapped_lun=$n tpg_lun_or_backstore=/backstores/block/$bs write_protect=0" >> $cmds
+   fi
+  done
+  grep -q -x "PORTAL $ipaddr:$portalport" $st || echo "/iscsi/$tgt/tpg1/portals create $ipaddr $portalport" >> $cmds
+  [ $oldportfree = yes ] && grep -q -x "PORTAL $ipaddr:$oldport" $st && echo "/iscsi/$tgt/tpg1/portals delete $ipaddr $oldport" >> $cmds
+  echo "/iscsi/$tgt/tpg1 ls" >> $cmds
+  echo saveconfig >> $cmds
+  echo targetcli batch:; cat $cmds
+  targetcli < $cmds > $cmds.out 2>&1
+  grep -q -- "-$myhost-$name " $cmds.out && lunok=yes || lunok=no
+ else
+  /pace/delzfsvolumetarget $DG $name $userreq
+  # the node ACLs of this address's target that are not in the new list and map no other LUN (this volume's LUN went with its
+  # backstore just above) are deleted: a removed initiator must not log in any more
+  targetcli ls iscsi/$tgt/tpg1/acls 1 2>/dev/null | awk '/Mapped LUNs/ {n=$NF; gsub(/[^0-9]/,"",n); print $2, n}' | while read acl nluns
+  do
+   echo ",$initiators," | grep -q ",$acl," && continue
+   if [ "$nluns" = "0" ]; then
+    echo targetcli iscsi/$tgt/tpg1/acls delete $acl
+    targetcli iscsi/$tgt/tpg1/acls delete $acl
+   fi
+  done
+  # for the sentinel addzfsvolumeastarget.sh makes the backstore, the LUN and the portal again and no ACL (targetcli refuses the
+  # sentinel as an initiator name)
+  for i in $(echo $initiators | sed "s/,/ /g")
+  do
+#pdhcp2524812990 pool1is_250024055 10.11.11.11 3263 iqn.1991-05.com.microsoft:desktop-jckvhk3 MoatazNegm MezoAdmin
+   echo /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser '***'
+   /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser $chappas
+  done
+  if [ $oldportfree = yes ]; then
    echo targetcli iscsi/$tgt/tpg1/portals delete $ipaddr $oldport
    targetcli iscsi/$tgt/tpg1/portals delete $ipaddr $oldport
    targetcli saveconfig
   fi
+  targetcli ls iscsi/$tgt/tpg1/luns 2>/dev/null | grep -q -- "-$myhost-$name " && lunok=yes || lunok=no
  fi
- /pace/putzpool.py
- if targetcli ls iscsi/$tgt/tpg1/luns 2>/dev/null | grep -q -- "-$myhost-$name "
+ if [ $lunok = yes ]
  then
   docker exec etcdclient /TopStor/logmsg.py VolCsu01 info $userreq $name
   report ok
@@ -114,4 +161,5 @@ fi
   docker exec etcdclient /TopStor/logmsg.py VolCfa01 error $userreq $name
   report failed/target
  fi
+ /pace/putzpool.py
  echo ready ;
