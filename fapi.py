@@ -1067,19 +1067,21 @@ def getconns(data):
  global leaderip
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
- conns = get('connections/user','--prefix')
- devs = get('connections/dev','--prefix')
- zippedconns = zip(conns,devs)
+ # pace/activeusers.py (zfsping looper, every node) writes connections/<host>/<volume> = json list of
+ # {volume, user, device (= client ip), proto (SMB|NFS|iSCSI)} for the shares that node serves
  conndict =  {}
  conndict['connections'] = []
- tconns = 0
- for conn in zippedconns:
-  volume = conn[0][0].split('/')[3]
-  subconns =  conn[0][1].split('/')
-  subdevs =  conn[1][1].split('/')
-  zippedsubconns = zip(subconns,subdevs)
-  for subcon in zippedsubconns:
-   conndict['connections'].append({"volume": volume, 'user': subcon[0], 'device':subcon[1] })
+ for key, val in get('connections/','--prefix'):
+  if len(key.split('/')) != 3:
+   continue
+  try:
+   entries = json.loads(val)
+  except Exception:
+   continue
+  for entry in entries if isinstance(entries, list) else []:
+   if isinstance(entry, dict):
+    conndict['connections'].append({'volume': entry.get('volume', key.split('/')[2]), 'user': entry.get('user', ''),
+                                     'device': entry.get('device', ''), 'proto': entry.get('proto', '')})
  conndict['response'] = data['response']
  return conndict 
 

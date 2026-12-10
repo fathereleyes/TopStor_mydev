@@ -8,9 +8,16 @@ vollisting = ['used', 'quota', 'usedbysnapshots' ]
 
 def volumes(voldict):
  global vollisting
+ # allphysicalinfo.getall already turned the sizes into numbers (used and quota in G, usedbysnapshots in M): levelling such a
+ # number again divided it by 2^30 (a 1 G LUN was reported as 9.6e-10); only text sizes ('1.03G') are levelled here
+ innumbers = {'used': 1, 'quota': 1, 'usedbysnapshots': 1024}
  for vol in voldict:
   for vollist in vollisting:
-   voldict[vol][vollist] = levelthis(voldict[vol][vollist])
+   value = voldict[vol][vollist]
+   if isinstance(value, (int, float)):
+    voldict[vol][vollist] = value / innumbers[vollist]
+   else:
+    voldict[vol][vollist] = levelthis(value)
  return voldict
 
 def cpuperf(leaderip):
