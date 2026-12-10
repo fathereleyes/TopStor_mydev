@@ -175,6 +175,27 @@ def getalltime(renew='no'):
   getalltimestamp = timestamp()
  return
 
+def resolvepool(name, wait=100):
+ # The pool a request names (volumes/create, the home of users/UnixAddUser): the exact name or an alias ('P1' = the first
+ # pool, a part of the name).  Never the free-disk pseudo pool 'pree'.  Right after a take-over the new leader answers the
+ # API about 90 s before it has imported the pools; 'P1' then resolved to 'pree' and the request was accepted and lost
+ # (test 648 step 2).  While the cluster lists no real pool, wait for one (at most <wait> s); otherwise answer at once.
+ global allinfo
+ until = timestamp() + wait
+ while True:
+  getalltime()
+  if not name:
+   return name
+  real = [ p for p in allinfo.get('pools', {}) if p != 'pree' ]
+  if name in real:
+   return name
+  for p in real:
+   if name in p or name == 'P1' or ('q039p' in str(name) and allinfo['pools'][p].get('host') == 'dhcp206942'):
+    return p
+  if real or timestamp() > until:
+   return name
+  sleep(3)
+
 # ---------------------------------------------------------------------------------------------------------------------------
 # API keys (QSD5.308): named credentials for scripts and applications.  A key is NOT a system user (no unix user, group, home,
 # no usersinfo/usersigroup entry, no console login); its name is the user name of the audit log and of the notifications.
@@ -1934,13 +1955,8 @@ def volumecreate(data):
         data['error'] = 'nameinuse'
         data['response'] = 'rejected: the name is already used by a volume, a user or a group'
     return data
- getalltime()
- if data.get('pool') not in allinfo.get('pools', {}):
-  for p in allinfo.get('pools', {}):
-   if data.get('pool') in p or data.get('pool') == 'P1' or ('q039p' in str(data.get('pool')) and allinfo['pools'][p].get('host') == 'dhcp206942'):
-    data['pool'] = p
-    break
- if data.get('pool') not in allinfo['pools']:
+ data['pool'] = resolvepool(data.get('pool'))
+ if data.get('pool') not in allinfo['pools'] or data.get('pool') == 'pree':
   # no pool chosen / unknown pool: a clean answer instead of a KeyError (HTTP 500)
   logmsg.sendlog('Volpool1','error',loggedusers[data['token']]['user'],str(data.get('name','')))
   data['error'] = 'nopool'
@@ -2695,12 +2711,7 @@ def UnixAddUser(data):
  else:
     # the home pool by the same names volumes/create accepts (P1 = the first pool): an unknown pool name made the home's
     # zfs create fail, which (since test 647) removes the new user again
-    getalltime()
-    if pool not in allinfo.get('pools', {}):
-        for p in allinfo.get('pools', {}):
-            if pool in p or pool == 'P1':
-                pool = p
-                break
+    pool = resolvepool(pool)
     isvu =  int(is_valid_ip(data['HomeAddress']))+int(is_unique_ip(data['HomeAddress'],'HOME'))
     if isvu == 0:
         print('ip is valid')
