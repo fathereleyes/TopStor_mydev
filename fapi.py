@@ -2098,6 +2098,10 @@ def volumecreate(data):
   data['response'] = 'rejected: '+data['message']
   return data
  print('ip is valid')
+ if 'HOME' in data['type'] and str(data.get('active', 'active')).lower() in ('yes', 'true', 'on', '1', ''):
+  # the share container of a volume starts only when its state is 'active' (cifs.py); the Home Folders page sent 'Yes', which
+  # left the new home without a share (test 655 step 2)
+  data['active'] = 'active'
  data['pool'] = resolvepool(data.get('pool'))
  if data.get('pool') not in allinfo['pools'] or data.get('pool') == 'pree':
   # no pool chosen / unknown pool: a clean answer instead of a KeyError (HTTP 500)
