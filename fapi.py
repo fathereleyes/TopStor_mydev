@@ -173,7 +173,44 @@ def is_unique_name(name):
         except Exception as e:
             print("is_unique_name error:", e)
         print("Valid Name:", name)
-        return 0 
+        return 0
+
+# QSD5.324 (test 655): the home folder of a user. usersinfo/<user> = <uid>:<gid>:/<pool or NoHome>/<user>/<size>/<privileges...>
+def home_userinfo(name):
+        try:
+            for key, val in get('usersinfo', '--prefix'):
+                if str(key).split('/')[-1] == str(name) and len(str(key).split('/')) == 2:
+                    return str(val)
+        except Exception as e:
+            print("home_userinfo error:", e)
+        return None
+
+def home_pool_of(name):
+        info = home_userinfo(name)
+        parts = info.split('/') if info else []
+        return parts[1] if len(parts) > 1 else ''
+
+# volumes/create type=HOME: the name must be an existing user (nouser) that has no home folder yet (hashome), and no other volume
+# (short name, as nameinuse.sh) and no group may carry it (nameinuse). Returns (error, message) or (None, None).
+def home_name_check(name):
+        name = str(name)
+        info = home_userinfo(name)
+        if info is None:
+            return 'nouser', 'there is no user '+name+': a home folder is made for an existing user'
+        pool = home_pool_of(name)
+        if pool and pool != 'NoHome':
+            return 'hashome', 'user '+name+' already has a home folder (pool '+pool+')'
+        try:
+            v_keys = [re.sub(r'_[0-9]+$', '', x[0].split('/')[-1]) for x in get('volumes', '--prefix') if len(x[0].split('/')) > 1]
+            g_keys = [x[0].split('/')[1] for x in get('usersigroup', '--prefix') if len(x[0].split('/')) > 1]
+        except Exception as e:
+            print("home_name_check error:", e)
+            v_keys, g_keys = [], []
+        if name in v_keys:
+            return 'nameinuse', 'the name '+name+' is already used by a volume'
+        if name in g_keys:
+            return 'nameinuse', 'the name '+name+' is already used by a group'
+        return None, None
 
 
 
@@ -231,7 +268,7 @@ APIKEY_NEVER = ('/api/v1/users/uploadUsers', '/api/v1/groups/groupchange', '/api
                 '/api/v1/groups/groupdel', '/api/v1/groups/UnixAddgroup', '/api/v1/users/UnixAddUser', '/api/v1/users/usersauth',
                 '/api/v1/user/changepass', '/api/v1/tenant/adduser', '/api/v1/hosts/joincluster', '/api/v1/software/update',
                 '/api/v1/software/localFileUpdate', '/api/v1/software/setversion', '/api/v1/software/apply',
-                '/api/v1/login/renewtoken', '/api/v1/logout', '/api/v1/replication/addpartner')
+                '/api/v1/login/renewtoken', '/api/v1/logout', '/api/v1/replication/addpartner', '/api/v1/users/userhomechange')
 # calls that change nothing: a 'read' key may call only these (every other call is a change call)
 APIKEY_READ = ('/api/v1/volumes/connections', '/api/v1/software/versions', '/api/v1/hosts/allinfo', '/api/v1/pools/dgsinfo',
                '/api/v1/volumes/stats', '/api/v1/volumes/volumelist', '/api/v1/tenants/tenantinfo', '/api/v1/volumes/poolsinfo',
@@ -2034,24 +2071,40 @@ def volumecreate(data):
   return {'response': 'baduser'}
  datastr = ''
  datatype = ip_context(data['type'], data.get('domname',''))
- isvu =  int(is_valid_ip(data['ipaddress']))+int(is_unique_ip(data['ipaddress'],datatype))+int(is_unique_name(data['name']))
- if isvu == 0:
-    print('ip is valid')
+ # QSD5.324 (test 655 step 2): a home folder is made FOR an existing user, so its name is a user name by definition:
+ # is_unique_name() (users count as "in use") refused every home of an existing user. HOME has its own name check
+ # (home_name_check); NFS/CIFS/ISCSI keep is_unique_name. Every refusal answers error + message (the page shows it).
+ badip = int(is_valid_ip(data['ipaddress']))
+ ipused = int(is_unique_ip(data['ipaddress'],datatype))
+ if 'HOME' in data['type']:
+  nameerr, namemsg = home_name_check(data['name'])
+ elif int(is_unique_name(data['name'])):
+  nameerr, namemsg = 'nameinuse', 'the name is already used by a volume, a user or a group'
  else:
-    if isvu < 100:
-        logmsg.sendlog('IPaddrfa','error','system',loggedusers[data['token']]['user'])
-    elif isvu > 10 and isvu < 120: 
-        logmsg.sendlog('IPadduqfa','error','system',loggedusers[data['token']]['user'])
-    else:
-        logmsg.sendlog('IPnamuqfa','error','system',loggedusers[data['token']]['user'])
-        data['error'] = 'nameinuse'
-        data['response'] = 'rejected: the name is already used by a volume, a user or a group'
-    return data
+  nameerr, namemsg = None, None
+ if nameerr or badip or ipused:
+  if nameerr:
+   if nameerr == 'hashome':
+    logmsg.sendlog('Unlin1028','warning',data['user'],str(data['name']),home_pool_of(data['name']))
+   else:
+    logmsg.sendlog('IPnamuqfa','error','system',data['user'])
+   data['error'], data['message'] = nameerr, namemsg
+  elif badip:
+   logmsg.sendlog('IPaddrfa','error','system',data['user'])
+   data['error'], data['message'] = 'badip', str(data['ipaddress'])+' is not a valid IP address'
+  else:
+   logmsg.sendlog('IPadduqfa','error','system',data['user'])
+   data['error'], data['message'] = 'ipinuse', 'the address '+str(data['ipaddress'])+' is already used by a node, the cluster, a partner or a volume that may not share it'
+  data['response'] = 'rejected: '+data['message']
+  return data
+ print('ip is valid')
  data['pool'] = resolvepool(data.get('pool'))
  if data.get('pool') not in allinfo['pools'] or data.get('pool') == 'pree':
   # no pool chosen / unknown pool: a clean answer instead of a KeyError (HTTP 500)
-  logmsg.sendlog('Volpool1','error',loggedusers[data['token']]['user'],str(data.get('name','')))
+  logmsg.sendlog('Volpool1','error',data['user'],str(data.get('name','')))
   data['error'] = 'nopool'
+  data['message'] = 'no pool '+str(data.get('pool') or '')+' to create the volume in'
+  data['response'] = 'rejected: '+data['message']
   return data
  ownerip = allinfo['hosts'][allinfo['pools'][data['pool']]['host']]['ipaddress']
  data['owner'] = allinfo['hosts'][allinfo['pools'][data['pool']]['host']]['name']
@@ -2228,9 +2281,13 @@ def quota_parse(value):
 @login_required
 @audit_command
 def volumeconfig(data):
- global allinfo, myhost
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
+ return volumeconfig_apply(data)
+
+# the body of volumes/config; users/userhomechange (QSD5.324) calls it too, with a clean request for the user's HOME volume
+def volumeconfig_apply(data):
+ global allinfo, myhost
  getalltime()
  if data.get('volume') not in allinfo.get('volumes', {}):
   for v in allinfo.get('volumes', {}):
@@ -2267,13 +2324,15 @@ def volumeconfig(data):
         if isvu == 0:
             print('ip is valid')
         else:
+            # QSD5.324 (test 655 step 4): a refused address is an error with a message (it was the request echoed back: a
+            # silent "success" with nothing changed)
             if isvu < 100:
-                logmsg.sendlog('IPaddrfa','error','system',loggedusers[data['token']]['user'])
-            elif isvu > 10 and isvu < 120: 
-                logmsg.sendlog('IPadduqfa','error','system',loggedusers[data['token']]['user'])
+                logmsg.sendlog('IPaddrfa','error','system',data['user'])
+                err, msg = 'badip', str(data['ipaddress'])+' is not a valid IP address'
             else:
-                logmsg.sendlog('IPnamuqfa','error','system',loggedusers[data['token']]['user'])
-            return data
+                logmsg.sendlog('IPadduqfa','error','system',data['user'])
+                err, msg = 'ipinuse', 'the address '+str(data['ipaddress'])+' is already used by a node, the cluster, a partner or a volume that may not share it'
+            return {'response': 'error', 'error': err, 'volume': data['volume'], 'changestatus': 'refused', 'message': msg+': nothing changed'}
  if data['owner'] == leader:
   ownerip = leaderip
  else:
@@ -2411,6 +2470,69 @@ def volumeconfig(data):
  if data.get('chapuser') == CHAP_NONE:
   data['chapuser'] = ''
  return data
+
+# QSD5.324 (test 655 step 4b): the Users page changes the quota (Volsize, GB) and/or the address (HomeAddress, HomeSubnet) of a
+# user's home folder. The route did not exist (404). Checked here, then applied by the same VolumeChangeHOME call as volumes/config
+# (quota by VolumeQuotaChange, the address moved on the owner); usersinfo/<user> keeps the applied size.
+@app.route('/api/v1/users/userhomechange', methods=['GET','POST'])
+@login_required
+@audit_command
+def userhomechange(data):
+ global allinfo
+ if 'baduser' in data['response']:
+  return {'response': 'baduser'}
+ name = str(data.get('name', ''))
+ def refused(err, msg):
+  return {'response': 'error', 'error': err, 'name': name, 'message': msg+': nothing changed'}
+ if not has_privilege('HOME', data['user']):
+  return refused('noprivilege', 'no HOME privilege')
+ info = home_userinfo(name)
+ if info is None:
+  return refused('nouser', 'there is no user '+name)
+ pool = home_pool_of(name)
+ if not pool or pool == 'NoHome':
+  return refused('nohome', 'user '+name+' has no home folder')
+ getalltime()
+ homevol = None
+ for vname, vol in allinfo.get('volumes', {}).items():
+  if 'HOME' in str(vol.get('prot', '')) and vname.rsplit('_', 1)[0] == name:
+   homevol = vname
+   break
+ if homevol is None:
+  return refused('nohome', 'the home folder of user '+name+' was not found')
+ vol = allinfo['volumes'][homevol]
+ req = {'volume': homevol, 'type': 'HOME', 'token': data.get('token', ''), 'user': data['user'], 'response': data['response']}
+ size = str(data.get('Volsize', '') or '').strip()
+ if size:
+  newquota, quotagb = quota_parse(size)
+  if newquota is None:
+   return refused('badsize', quotagb)
+  req['quota'] = size
+ addr = str(data.get('HomeAddress', '') or '').strip()
+ if addr and addr not in ('NoAddress', str(vol.get('ipaddress', ''))):
+  if int(is_valid_ip(addr)):
+   return refused('badip', addr+' is not a valid IP address')
+  if int(is_unique_ip(addr, ip_context('HOME'))):
+   return refused('ipinuse', 'the address '+addr+' is already used by a node, the cluster, a partner or a volume that may not share it')
+  req['ipaddress'] = addr
+  req['Subnet'] = str(data.get('HomeSubnet', '') or vol.get('Subnet', '24'))
+ if 'quota' not in req and 'ipaddress' not in req:
+  return {'response': 'accepted', 'name': name, 'volume': homevol, 'message': 'nothing to change'}
+ reply = volumeconfig_apply(req)
+ out = {'response': 'error' if reply.get('response') == 'error' else 'accepted', 'name': name, 'volume': homevol}
+ for key in ('error', 'message', 'changestatus', 'quotastatus', 'quotarequested', 'quota', 'ipaddress', 'Subnet'):
+  if key in reply:
+   out[key] = reply[key]
+ if reply.get('quotastatus') == 'applied':
+  # the size the Users page lists (userlist reads the volume's quota first, this record is the fall back)
+  parts = info.split('/')
+  if len(parts) > 3:
+   parts[3] = reply['quota']
+   try:
+    put(leaderip, 'usersinfo/'+name, '/'.join(parts))
+   except Exception as e:
+    print('userhomechange usersinfo update failed:', e)
+ return out
 
 @app.route('/api/v1/user/changepass', methods=['GET','POST'])
 @login_required
@@ -3063,7 +3185,8 @@ def api_users_userslist(data):
   for hv in volumesinfo('HOME'):
    hvn = hv.get('name', '')
    if '_' in hvn:
-    homes[hvn.split('_')[0]] = (hv.get('ipaddress', ''), hv.get('Subnet', '24'))
+    # QSD5.324 (test 655 step 6): address AND quota from the home volume itself (zfs), so the Users page shows what is applied
+    homes[hvn.rsplit('_', 1)[0]] = (hv.get('ipaddress', ''), hv.get('Subnet', '24'), hv.get('quota', ''))
  except Exception:
   pass
  localusers = []
@@ -3076,7 +3199,13 @@ def api_users_userslist(data):
    groups = ['NoGroup']
   else:
    groups = userdict[username]
-  hip, hsub = homes.get(username, ('', '24'))
+  hip, hsub, hquota = homes.get(username, ('', '24', ''))
+  if 'NoHome' not in userpool:
+   try:
+    if float(hquota) > 0:
+     usersize = ('%g' % round(float(hquota), 2))+'G'
+   except (TypeError, ValueError):
+    pass
   localusers.append({"name":username, 'id':uid, "pool":userpool, "size":usersize, "groups":groups, 'priv':priv, "HomeAddress": hip, "HomeSubnet": hsub, "ipaddress": hip})
   uid += 1
   if 'NoHome' in userpool:

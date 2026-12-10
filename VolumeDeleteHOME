@@ -82,6 +82,16 @@ then
  fi
  rm -rf $pDG/$volname
  echo rm -rf $pDG/$volname
+ # QSD5.324 (test 655 step 5): the home is gone, the user stays: usersinfo/<user> names no pool any more (NoHome), so the user
+ # is listed without a home (usersnohome) and may get a new one. Only while the record still names this pool (userdel removes
+ # the record itself).
+ homeuser=`echo $volname | sed 's/_[0-9]*$//'`
+ homeinfo=`/pace/etcdget.py $leaderip usersinfo/$homeuser 2>/dev/null`
+ homepool=`echo "$homeinfo" | awk -F'/' '{print $2}'`
+ if [ -n "$homeinfo" ] && [ "$homeinfo" != "_1" ] && [ "$homepool" = "$pDG" ]; then
+  homeinfo=`echo "$homeinfo" | awk -F'/' '{OFS="/"; $2="NoHome"; print}'`
+  /pace/etcdput.py $leaderip usersinfo/$homeuser "$homeinfo"
+ fi
  docker exec etcdclient /TopStor/logmsg.py NFS1002 info $userreq $pDG/$volname
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` stop $userreq
 fi
