@@ -509,6 +509,10 @@ def record_command(data, endpoint, method, commands=None):
   }
   with open(COMMAND_LOG_PATH, 'a') as fh:
    fh.write(json.dumps(entry)+'\n')
+  try:
+   os.chmod(COMMAND_LOG_PATH, 0o600)
+  except Exception:
+   pass
  except:
   pass
 
@@ -528,6 +532,13 @@ def get_command_log(user=None, limit=200):
    continue
   if user and entry.get('user') != user:
    continue
+  # QSD5.323 (test 653): entries written before the fix may hold a CHAP secret: never in the answer
+  try:
+   if isinstance(entry.get('params'), dict):
+    entry['params'] = {k: v for k, v in entry['params'].items() if k != 'chappas' and 'pass' not in k.lower()}
+   entry['commands'] = [mask_secrets(c) for c in entry.get('commands') or []]
+  except Exception:
+   pass
   entries.append(entry)
   if len(entries) >= limit:
    break
