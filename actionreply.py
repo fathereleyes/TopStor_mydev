@@ -9,18 +9,22 @@ from logqueueheap import heapthis, syncnextlead
 from syncq import syncq 
 
 archive = 1 
+import re as _re
+def _mk(t):
+ # QSD5.323 (test 653): the encrypted CHAP form of an iSCSI create/change is not written to the message dumps
+ return _re.sub(r'chapE_[A-Za-z0-9_=-]+', 'chapE_***', str(t))
 
 def do(leader, leaderip, myhost, myip, etcdip, body):
  global archive
  logmsg.initlog(leaderip, myhost)
  z=[]
- print('body',body)
+ print('body',_mk(body))
  print('""""""""""""""""""""""""""""""""""')
- print('mtuple',mtuple(body.replace("'",'"')), type(mtuple(body.replace("'",'"'))))
+ print('mtuple',_mk(mtuple(body.replace("'",'"'))), type(mtuple(body.replace("'",'"'))))
  print('""""""""""""""""""""""""""""""""""')
  r=mtuple(body.replace("'",'"'))
  with open('/root/recv','a') as f:
-  f.write('Recevied a body:'+str(body)+'\n')
+  f.write('Recevied a body:'+_mk(body)+'\n')
  print('############################3')
  with open('/root/recv', 'r') as f:
         lines = f.readlines()
@@ -98,19 +102,19 @@ def do(leader, leaderip, myhost, myip, etcdip, body):
 ########## if msg ###############
  elif r["req"]=='msg':  
   with open('/root/recv','a') as f:
-   f.write('received msg from parnter :'+str(r["reply"])+'\n')
+   f.write('received msg from parnter :'+_mk(r["reply"])+'\n')
    f.write('type of message :'+str(type(r["reply"]))+'\n')
   result=subprocess.run(r["reply"],stdout=subprocess.PIPE)
 ########### if Pumpthis ###############
  elif r["req"]=='Pumpthis':  
   with open('/root/recvpump','w') as f:
-   f.write('received a pump from parnter :'+str(r["reply"])+'\n')
+   f.write('received a pump from parnter :'+_mk(r["reply"])+'\n')
    f.write('type of message :'+str(type(r["reply"]))+'\n')
   result=subprocess.run(r["reply"],stdout=subprocess.PIPE)
 ########### if synq ###############
  elif r["req"]=='synq':  
   with open('/root/recv','a') as f:
-   f.write('received msg from parnter :'+str(r["reply"])+'\n')
+   f.write('received msg from parnter :'+_mk(r["reply"])+'\n')
    f.write('type of message :'+str(type(r["reply"]))+'\n')
   result=subprocess.run(r["reply"],stdout=subprocess.PIPE)
 ########## if taskperf ###############
