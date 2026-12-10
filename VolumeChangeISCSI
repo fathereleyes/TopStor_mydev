@@ -37,11 +37,6 @@ then
 fi
  docker exec etcdclient /TopStor/logmsg.py VolCst01 info $userreq $name
  echo name=$name
- /pace/etcdput.py $leaderip volumes/ISCSI/$myhost/$DG/$name $DG/$name/$ipaddr/$ipsubnet/$portalport/$initiators/$chapuser/$chappas/$active
-  stamp=`date +%s`
-  leader=`docker exec etcdclient /TopStor/etcdgetlocal.py leader`
-  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/${DG}_$name/request volumes_$stamp
-  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/${DG}_$name/request/$leader volumes_$stamp
  oldipaddr=`zfs get -H ip:addr $DG/$name | awk '{print $3}'`
  echo got ip $ipaddr
  oldipsubnet=`zfs get -H ip:subnet $DG/$name | awk '{print $3}'`
@@ -89,8 +84,8 @@ fi
  # The LUN is not re-created, so sessions of initiators that stay are not cut. Otherwise (new address, LUN missing) the LUN is
  # made again as before (delzfsvolumetarget + addzfsvolumeastarget.sh per initiator).
  # the node firewall opens only 3260 for iSCSI (docker_setup): a portal on another port is unreachable until its port is opened
- # (live and permanent; nothing is reloaded, no other port is closed)
- if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1
+ # (live and permanent, only when the port changes; nothing is reloaded, no other port is closed)
+ if [ "$oldport" != "$portalport" ] && command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1
  then
   firewall-cmd --query-port=$portalport/tcp >/dev/null 2>&1 || firewall-cmd --add-port=$portalport/tcp
   firewall-cmd --permanent --query-port=$portalport/tcp >/dev/null 2>&1 || firewall-cmd --permanent --add-port=$portalport/tcp
@@ -163,6 +158,12 @@ fi
   fi
   targetcli ls iscsi/$tgt/tpg1/luns 2>/dev/null | grep -q -- "-$myhost-$name " && lunok=yes || lunok=no
  fi
+ # the volume record and its sync requests after the target work (the target change is what the initiators wait for)
+ /pace/etcdput.py $leaderip volumes/ISCSI/$myhost/$DG/$name $DG/$name/$ipaddr/$ipsubnet/$portalport/$initiators/$chapuser/$chappas/$active
+  stamp=`date +%s`
+  leader=`docker exec etcdclient /TopStor/etcdgetlocal.py leader`
+  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/${DG}_$name/request volumes_$stamp
+  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/${DG}_$name/request/$leader volumes_$stamp
  if [ $lunok = yes ]
  then
   docker exec etcdclient /TopStor/logmsg.py VolCsu01 info $userreq $name
