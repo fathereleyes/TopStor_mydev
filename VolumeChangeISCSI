@@ -100,7 +100,8 @@ fi
   s=="p" && nm ~ /^[0-9.]+:[0-9]+$/ {print "PORTAL", nm}' > $st
  if [ "$oldipaddr" = "$ipaddr" ] && grep -q -x "LUN lun[0-9]* block/$bs" $st
  then
-  : > $cmds
+  # no automatic mapping of every LUN of the target to a new ACL (the node's disk loop sets this global preference to true)
+  echo "set global auto_add_mapped_luns=false" > $cmds
   for acl in `awk '$1=="ACL" {print $2}' $st`
   do
    echo ",$initiators," | grep -q ",$acl," && continue
