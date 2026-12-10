@@ -4004,3 +4004,39 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   bad names refused by the guard; `q048_1x` accepted (container up); `Q048V` a distinct volume, `q048v` unchanged; after the
   deletes NFS `q048v` accepted (NFS1007). User with home (Volpool=P1): HOMEE container up, Unlin1024 + Unlin1022, CIFS of the same
   name refused; NFS/CIFS delete: container and dataset gone at +7.6 s / +9.0 s; 645 step 5 quota change applied.
+
+## 110. After a take-over by a member node the API never started (physical flavour) - `QSD5.320` (2026-12-10) `C`
+
+* **Found by:** QC test 648 (QX-049) step 1 (id 6217), QSD5.319, VirtualBox two-node cluster: zfs1 (leader, pool owner) stopped,
+  zfs2 took over (cluster ip, leader key, pools, flask container published on `<cluster ip>:5001`), but `$API/login` never
+  answered: no `fapilooper.sh`/`fapi.py` on zfs2, `flask_stdout.log` not written since its boot.
+* **Cause:** `docker_setup.sh` started `/pace/fapilooper.sh` only inside `if [ $isprimary -ne 0 ]` (004cb1a5 moved it there to
+  start the API right after flask, and dropped the unconditional start at the end that fd59fce6 had added).
+  `docker_primary.sh` (the take-over path, run by `leaderlost.sh`) has the start commented out since cb8f8629,
+  `refreshdisown.sh` does not supervise it, `zfsping.py fapiproc()` is never called. A node that boots as a member and later
+  takes over therefore never runs `fapi.py`. The container flavour (`docker_setup.container.sh`) starts it on every node and
+  hid the regression.
+* **Fix:** the looper runs on every node again. `docker_setup.sh`: on the primary right after the flask container (004cb1a5's
+  goal kept), and after the primary block on every node, both guarded `pgrep -f /pace/fapilooper.sh || setsid nohup ... &`.
+  `docker_primary.sh`: the same guarded start right after its flask `docker run`, so the take-over itself guarantees the API.
+  `fapilooper.sh`: one copy per node (`flock -n` on `/var/run/fapilooper.lock`, skipped when flock is missing; the lock fd is
+  not passed to `docker exec`/`sleep`), and it only runs `docker exec flask fapi.py` while the flask container is running, so a
+  member idles quietly (no "No such container" lines in `flask_stdout.log` every 2 s, the pre-004cb1a5 noise).
+* **Second finding of the same test (step 2, id 6218), exposed by this fix:** with the API up at once, `volumes/create` and
+  `users/UnixAddUser` sent in the first seconds after a take-over came in ~90 s before the new leader had imported the pools.
+  `pool=P1` ("the first pool") then resolved to the first entry of `hosts/<me>/current`, the free-disk pseudo pool `pree`:
+  the reply said "accepted" (pool `pree`), `NFS1004 pree/<vol>` was logged, and nothing was ever made (no container, no
+  dataset, no user). **Fix:** `fapi.py resolvepool()` (used by both): the exact name or the alias among the real pools only,
+  never `pree`; while the cluster lists no real pool it waits for one (at most 100 s, re-reading every 3 s), otherwise it
+  answers at once (an unknown pool still gives `nopool` without a wait when other pools exist).
+* **Verified live (VirtualBox two-node cluster, both nodes QSD5.320):** take-over by a node that booted with the old
+  docker_setup.sh (no looper): API 2 s after flask through the docker_primary.sh start; members booted with the new code
+  keep one idle looper, `flask_stdout.log` untouched; a node booting as primary starts it in the primary block. Test 648
+  locally, all 5 steps: step 1 `$API/login` +17 s after the cluster ip moved (another run +11 s), step 5 take-over +12 s;
+  step 2 volumes/create waited ~22 s for P1 and both share and home were complete within 70 s; the files written in step 3
+  survived the return of zfs1 and the stop of zfs2.
+* **Seen, not changed:** heartbeat.py's `nmap` (no timeout) hung for ever once on a member boot when docker_setup.sh
+  bounced cmynode/bond0 while it ran: no leader-loss detection at all on that node until the nmap is killed; the API blips for
+  ~4-6 s when a node that was leader before its stop boots again; fapi.py writes login passwords and UnixAddUser command lines
+  (with the password) to `flask_stdout.log`; a pool delete (pools/del) of a pool that another node can see is undone by an
+  immediate re-import (`zpool import` + `reguid` 13-19 s after the destroy).
