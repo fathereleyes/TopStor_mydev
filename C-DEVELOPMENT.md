@@ -4182,3 +4182,41 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   quota 1 -> 3 G applied (zfs, usersinfo, list) and .158 refused with the row failed; home delete leaves the user (NoHome, listed
   in usersnohome, SMB login works); Users row shows .157 / 3G. Regression: HOME for a user with a home `hashome`, NFS with a user
   name `nameinuse`, CIFS/NFS/ISCSI (no CHAP) create + delete.
+
+## 115. Spare logic took a leg of a pool that was not imported (pool destroyed); stale ActPool id blocked the take over; LIO ids changed at every node start - `QSD5.325` (2026-12-11) `C`
+
+* **Found by:** QC test 656 (QX-057) step 5 (id 6271, step PASS, separate finding, validator verdict REAL_APP_BUG), QSD5.324: the
+  owner node2 exported P1 and the 19G pool and stopped; node1 imported P1, made a dm stub for P1's missing leg and then ran
+  `zpool replace -f P1 dm-0 <node1's leg of the exported 19G pool>`: the 19G pool was destroyed (UNAVAIL, not recoverable).
+* **Cause:** `pace/putzpool.py` reported every LIO disk that no pool imported HERE lists as `free` (pseudo pool `pree`), without
+  looking at the disk. The legs of an exported pool, and of every pool of a lost node until the take over imports it, were spares.
+  `selectspare.py` replaced with `-f`, which overrides ZFS's own "is part of exported pool" refusal. Spare selection and the
+  take-over import run in independent loops (no ordering). The 19G pool was never imported by the take over: `ActPool/<pool>`
+  held an id that no disk carried (`zpooltoimport.py` imports by that id), so the import failed every 9 s. Origin of that id not
+  proven (no history left on the lost pool); the pool had been imported at boot by systemd (zfs-import, outside the product, no
+  reguid publication) on 12-06/12-09, and nothing ever corrected the stored id while the pool was imported. Node starts:
+  `docker_setup.sh` clears the LIO config (saveconfig.json 69 bytes) and `addtargetdisks.sh` created the backstores without a
+  serial, so LIO made random serials: after a node return every disk of the node had a new SCSI id / by-id name.
+* **Fix (pace):** new `zfslabels.py`: reads the ZFS label (blkid -p, zdb -l only when needed). A disk is free only with no label,
+  a label of a destroyed pool, or as a former leg of a pool imported here (same pool guid, vdev no longer in the pool) - and such a
+  former leg only for its own pool. A label of a pool the cluster knows (`ActPool/`, `poolnxt/`, `pools/`) or that `zpool import`
+  lists is not free (also when etcd does not answer). Decisions are logged once in `/root/foreigndisks.log`; dry run:
+  `cd /pace; python3 zfslabels.py <leaderip> [disk...]`. `putzpool.py`: such disks are not reported free/cache; former legs carry
+  `zfslabel=<pool>`. `selectspare.py`: no spare selection while a known pool is imported on no (ready) node but can be imported
+  here (take over/stop in progress; logged; at most 600 s per pool, first-seen time kept in `/root/sparehold.state`); the disk
+  window of a raid leaves out former legs of other pools; right before `zpool replace/attach -f` the new disk's label is checked
+  again and a foreign disk is refused (key dropped, logged). `zpooltoimport.py`: exact pool-name test (was `pool in str(pools)`);
+  `ActPool/<pool>` is refreshed (and synced) from the guid of the pool imported here when it differs; an import by ActPool id
+  that fails falls back to the pool NAME from the member dir only (a stale leg set elsewhere may carry the name), otherwise it is
+  logged once in `/root/zpooltoimport.log`. `addtargetdisks.sh`: backstores get `wwn=` derived from the disk's serial (as
+  `caddtargetdisks.sh` does in the container flavour), so the SCSI ids stay the same across node starts.
+* **Verified live (2 VirtualBox nodes, round b656i11-local):** dry run classifies the leftover legs of the lost pool and the old
+  stale P1/19G label sets as not free, P1's members as members, stale former P1 legs on the importer as free. Pool2 (mirror,
+  node1 + node2 disk) created by the API next to P1; node1 (leader, owner of both) exported both and stopped softly: node2
+  imported both by ActPool id, held the spares for P1 while it was pending, replaced P1's missing leg with the only truly free disk
+  (normal spare behaviour kept) and left pool2 degraded because the three other node2 disks carry labels of known pools (the old
+  code offered all three). A forced `needtoreplace` of pool2 with a foreign disk was refused at the replace. After node1 returned
+  its LIO serials equal md5(disk serial); the interim build let P1 take pool2's returning leg and pool2 take P1's (no data lost,
+  both ONLINE) - the "own pool only" rule for former legs fixes that; a returning former leg is now listed with zfslabel=<pool>.
+* **Open:** the old stale label sets of P1 (17863...) and of the lost 19G pool (10355..., 9165...) stay on lab disks and are
+  (correctly) not free until a user clears them; the lost pool's etcd keys (ActPool/poolnxt/pools pdhcp1212628996) remain.
