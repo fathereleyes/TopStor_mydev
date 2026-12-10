@@ -4077,3 +4077,38 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Seen, not changed:** right after an NFS delete, VolumeCheck.py can still see the volume's records and run nfsnew.py for
   it, which re-adds the address and leaves the volumes/NFS record behind ("IP address in use" for the next create). Pre-existing
   race (the old nmcli code re-added it too, with a bond0 bounce).
+
+## 112. iSCSI LUN changes (initiators, port) were silently ignored; deleting the last LUN of an address bounced bond0 - `QSD5.322` (2026-12-10) `C`
+
+* **Found by:** QC test 650 (QX-051) step 4 (id 6232), QSD5.321: `volumes/config volume=<q051i> type=ISCSI initiators=$INI,$INI2`
+  answered with the data, but no `VolCst01`/`VolCsu01` row, the ACLs stayed (`$INI2` refused) and nothing changed.
+* **Cause:** `fapi.py volumeconfig()` sends `leaderip pool name quota ip subnet port initiators chapuser chappas active user owner
+  user` (the layout `VolumeCreateISCSI` parses), but `VolumeChangeISCSI` had no leaderip slot: it read `userreq = 'active'`,
+  `privthis.sh` refused and the whole body was skipped with no log row. Even with the arguments lined up the old body re-created
+  the LUN per initiator (`delzfsvolumetarget` + `addzfsvolumeastarget.sh`, ~17 targetcli calls each; every targetcli call waits
+  for the node-wide targetcli lock that the disk loop holds most of the time: 128 s for one added initiator), never deleted the
+  ACL of a removed initiator, kept the old portal on a port change, and the node firewall opens only 3260/tcp.
+* **Fix:** `VolumeChangeISCSI` parses the caller's layout; privilege refusal -> `VolCfa01` (error, msgsglobal.txt) and
+  `volchange/<volume> = refused/noprivilege` on the leader. Same address and the LUN in its target: it reads the tpg once and
+  runs ONE targetcli batch with only the differences (`auto_add_mapped_luns=false`; unmap this LUN from ACLs not in the new list,
+  delete such an ACL when it maps nothing else; create the missing ACLs and mapped LUNs at the lowest free mapped_lun; create the
+  new portal; delete the old ip:port portal when no other LUN of the address uses it; saveconfig). The LUN is not re-created, so
+  sessions of initiators that stay are not cut. New address or missing LUN: the old re-create path (+ removed ACLs deleted). The
+  empty list / `This_lun_is_not_mapped` adds no ACL (no initiator reaches the LUN; etcd/zfs keep the sentinel). A new port is
+  opened in firewalld (live + permanent, only on a port change). Then one `zfs set`, the iscsi.<volume> file, the etcd record +
+  sync, `VolCsu01` (or `VolCfa01` when the LUN is not in the target) and `volchange/<volume> = ok | failed/target`, putzpool.
+  `fapi volumeconfig()` (ISCSI): `has_privilege('ISCSI')` before queueing, initiators normalised to one comma list (blank ->
+  `This_lun_is_not_mapped`, so the positional arguments cannot shift), only ipaddress/portalport/initiators copied into the
+  cached volume record (no token / CHAP secret), the CHAP secret is not echoed, and the reply waits up to 60 s for
+  `volchange/<volume>`: `changestatus` applied | refused | failed (`response: error` + message) | pending.
+  `VolumeDeleteISCSI`: the last LUN of an address drops the address from the cmynode profile and live (`ip addr del`, as
+  nfsremove.sh) instead of `nmcli conn up cmynode`, which took bond0 down and up on the owner at every such delete.
+* **Verified live (test 650 locally, all 8 steps, run 5 on 90b5e0b8; cleanup on 72d34224):** add INI2 -> applied, INI2 logs in at
+  +22.8 s (INI still does); `This_lun_is_not_mapped` -> ACLs 0, both refused, list shows the sentinel; portalport=3261 -> only
+  .150:3261 listens and is reachable; 100 MiB write/read with INI on 3261 matches; UI edit (add INI2, Submit) -> one
+  volumes/config, applied, INI2 logs in +17 s. LUN delete: address gone, no bond0 event. NFS/CIFS create+delete and an NFS quota
+  change unchanged. Split-brain guard clean after every create/change.
+* **Open (not changed here):** create path sometimes maps the first initiator twice (mapped_lun0 + mapped_lun1 -> lun0; race with
+  the disk loop toggling auto_add_mapped_luns); after an ISCSI delete the owner's local etcd keeps the volume key 3-4 min, so a
+  re-create with the same name is refused meanwhile; a create with a port other than 3260 is not opened in firewalld (nor on a
+  take-over node); node1 `targetcli saveconfig` fails on a corrupt 2023 backup file.
