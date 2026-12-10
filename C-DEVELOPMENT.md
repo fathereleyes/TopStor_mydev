@@ -4040,3 +4040,40 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   ~4-6 s when a node that was leader before its stop boots again; fapi.py writes login passwords and UnixAddUser command lines
   (with the password) to `flask_stdout.log`; a pool delete (pools/del) of a pool that another node can see is undone by an
   immediate re-import (`zpool import` + `reguid` 13-19 s after the destroy).
+
+
+## 111. A share create took the leader off the network; the member took over a live leader (split-brain); a failed domain join was "created" - `QSD5.321` (2026-12-10) `C`
+
+* **Found by:** QC test 649 (QX-050) step 1 (id 6222), QSD5.320, VirtualBox two-node cluster: a domain CIFS share create on
+  the leader re-activated bond0 4 times in 11 s (NM `connection-activate cmynode`), the member's heartbeat saw the cluster ip
+  down for ~3 s, ran leaderlost.sh -> docker_primary.sh and also took 10.11.11.249: two leaders (the first time the pool was
+  imported on both nodes).
+* **Cause:** `cifs.sh` (address, and again for the domain DNS), `nfsnew.sh` (remove, wait, add) and `iscsi.sh` changed the
+  cmynode profile and ran `nmcli conn up cmynode` each time: ~3 s without the node ip and the cluster ip per call, and cifs.py
+  runs cifs.sh again on a retry/reconcile. `heartbeat.py` called the leader lost after 2 nmap/ping tries of the cluster ip
+  only (~3-5 s) and the take-over added the cluster ip without asking whether anybody still had it. (`('Host is up' or
+  'open') in res` tested only 'Host is up'; `res` could be unset.)
+* **Fix:** new `shareipadd.sh <ip> <prefix>`: `ip addr add` on cmynode's device only when no device holds the address
+  (+ gratuitous ARP), `+ipv4.addresses` in the profile only when it is missing there (a.b.c.d/24 and /32 both count, as in the
+  QSD5.318 remove fix), never `conn up`; a re-run with the address in place does no network work. cifs.sh, nfsnew.sh and
+  iscsi.sh use it. The domain DNS is written to the profile only when it changes (the container has its own resolv_<wrkgrp>);
+  the host-wide `sync` after it is gone. `heartbeat.py`: `confirmlost()` = a node is lost only when none of its addresses
+  (leader: cluster ip AND its node ip from ready/<leader>) answers nmap :2379 or ping for >= 12 s and >= 3 rounds in a row;
+  the etcd-unreadable path also confirms first; every probe has a timeout. Before hostlost(leader) changes anything: if the old
+  leader's node ip answers or `arping -D` gets an answer for the cluster ip, the take-over is refused (`/root/heartproblem`,
+  `Partfa05` "Node <me> did not take over, the leader <old> still answers on the network") and the node stays a member.
+* **Steps 4 and 5 of the same test:** a domain share with a wrong admin password was reported created (NFS1007) while its
+  container was not joined, kept running and held the address. `VolumeCreateCIFSdom` waits up to 2 min for
+  `net ads testjoin` in the share container; no join = `CIFS1034` (volume and domain, "the share was removed") and the share
+  is removed like a user delete (VolumeDeleteCIFS), no NFS1007. `CIFS1033` had no level/from part and `:.` is no placeholder,
+  so it showed the volume name where the AD server name belongs; fixed (and added to topstorweb's msgsglobal).
+* **Verified live (VirtualBox two-node cluster, QSD5.321):** test 649 locally, all 7 steps, no bond0 (de)activation in the NM
+  journal of either node during the whole run, one leader; NFS and CIFS create/delete, 643/3-style delete of one of two
+  shares of an address (other share's longest gap 6.7 s), 644/6-7-style disable/enable, and a 0.2 s ping of the cluster ip
+  and the leader's ip from the member during NFS/CIFS create+delete lost nothing. A 3 s link loss of the leader (bond0's
+  slave down) caused no take-over. A soft stop of the leader is still taken over: the member waited while the stopping leader
+  still answered, then (18 s / 3 rounds without answer) took the cluster ip ~8 s later, API up. The guard helpers, run on the
+  member against the live leader, answer "refuse" (node ip answers, arping -D answered).
+* **Seen, not changed:** right after an NFS delete, VolumeCheck.py can still see the volume's records and run nfsnew.py for
+  it, which re-adds the address and leaves the volumes/NFS record behind ("IP address in use" for the next create). Pre-existing
+  race (the old nmcli code re-added it too, with a bond0 bounce).
