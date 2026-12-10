@@ -69,6 +69,17 @@ possiblehosts = []
 pooldict = dict()
 app = flask.Flask(__name__)
 app.config["DEBUG"] = True
+import logging as _logging
+class _MaskSecretsFilter(_logging.Filter):
+ # QSD5.323 (test 653): the request log line holds the whole query string; CHAP secrets, passwords and tokens are masked
+ def filter(self, record):
+  try:
+   record.msg = mask_secrets(record.getMessage())
+   record.args = ()
+  except Exception:
+   pass
+  return True
+_logging.getLogger('werkzeug').addFilter(_MaskSecretsFilter())
 logcatalog = ''
 with open('/TopStor/msgsglobal.txt') as f:
  logcatalog = f.read().split('\n')
@@ -406,12 +417,76 @@ def login_required(f):
 
 COMMAND_LOG_PATH = '/TopStordata/cmdaudit.log'
 
+# QSD5.323 (test 653): iSCSI CHAP. The secret never leaves this process in clear: it is checked here, encrypted (openssl, the
+# key and the secret on pipes/environment, never on a command line) and travels as 'chapE_<base64url>' in the chappas slot of
+# VolumeCreateISCSI / VolumeChangeISCSI. The owner node keeps it root-only in /<pool>/.chap.<volume> (mode 600, moves with the
+# pool) and records only the placeholder 'CHAPset' in etcd and /<pool>/iscsi.<volume>; 'NoCHAP' = no CHAP. A record with any
+# other chappas value (the old built-in user/secret every LUN got) is a LUN without CHAP, exactly as it worked before.
+CHAP_NONE = 'NoCHAP'
+CHAP_SET = 'CHAPset'
+CHAP_ENC = 'chapE_'
+_CHAP_CHARS = re.compile(r'^[A-Za-z0-9._:@-]+$')
+_CHAP_KEY = '#skMe22chap'
+_SECRET_KEYS = ('chappas', 'token', 'dompass', 'password', 'pass', 'newpass', 'oldpass')
+_SECRET_RE = re.compile(r'((?:chappas|dompass|[A-Za-z]*pass(?:word)?|token)=)[^&\s"\']+', re.I)
+
+def mask_secrets(text):
+ # masks key=value secrets in a URL / command text and the encrypted CHAP form
+ text = _SECRET_RE.sub(r'\1***', str(text))
+ return re.sub(CHAP_ENC+r'[A-Za-z0-9_=-]+', CHAP_ENC+'***', text)
+
+def masked(data):
+ # a printable copy of a request dict with the secrets masked
+ try:
+  return {k: ('***' if (k.lower() in _SECRET_KEYS or 'pass' in k.lower()) else v) for k, v in dict(data).items()}
+ except Exception:
+  return '<request>'
+
+def chap_on(chappas):
+ return str(chappas) == CHAP_SET or str(chappas).startswith(CHAP_ENC)
+
+def chap_check(chapuser, chappas):
+ # '' (both empty) = no CHAP; returns (error, message) or (None, None)
+ if not chapuser and not chappas:
+  return None, None
+ if not chapuser or not chappas:
+  return 'chapincomplete', 'CHAP needs both chapuser and chappas (or neither for no CHAP): nothing changed'
+ if not _CHAP_CHARS.match(chapuser) or not _CHAP_CHARS.match(chappas):
+  return 'invalid character', 'invalid character in chapuser or chappas (allowed: letters, digits and . _ : @ -): nothing changed'
+ if len(chapuser) > 223 or chapuser in (CHAP_NONE, CHAP_SET):
+  return 'invalid chapuser', 'chapuser must be 1-223 characters and not a reserved word: nothing changed'
+ if not 12 <= len(chappas) <= 16 or chappas in (CHAP_NONE, CHAP_SET) or chappas.startswith(CHAP_ENC):
+  return 'invalid length', 'chappas must be 12 to 16 characters: nothing changed'
+ return None, None
+
+def chap_encrypt(secret):
+ env = dict(os.environ)
+ env['TSCHAPK'] = _CHAP_KEY
+ out = subprocess.run(['openssl', 'enc', '-e', '-aes-256-ctr', '-pbkdf2', '-base64', '-A', '-pass', 'env:TSCHAPK'],
+  input=secret.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env).stdout.decode().strip()
+ if not out:
+  return None
+ return CHAP_ENC+out.replace('+', '-').replace('/', '_').rstrip('=')
+
+def chap_mixcheck(ipaddress, volname, chapuser):
+ # all LUNs of one portal address share one LIO target portal group (tpg1): its authentication switch is for every initiator
+ # of the address. So one address carries either only LUNs without CHAP or only CHAP LUNs of one chapuser.
+ for v, rec in allinfo.get('volumes', {}).items():
+  if v == volname or 'ISCSI' not in str(rec.get('prot', '')) or str(rec.get('ipaddress')) != str(ipaddress):
+   continue
+  other = rec.get('chapuser') if chap_on(rec.get('chappas')) else ''
+  if bool(other) != bool(chapuser):
+   return 'chapmix', 'address '+str(ipaddress)+' already serves LUN '+v+(' with CHAP' if other else ' without CHAP')+': one address carries only CHAP LUNs or only LUNs without CHAP (nothing changed)'
+  if other and other != chapuser:
+   return 'chapmix', 'address '+str(ipaddress)+' already serves CHAP LUN '+v+' with another chapuser: one address has one chapuser (nothing changed)'
+ return None, None
+
 def record_command(data, endpoint, method, commands=None):
  try:
   user = data.get('user')
   if not user:
    return
-  excluded = ('response', 'user', 'token', 'keyaccess')
+  excluded = ('response', 'user', 'token', 'keyaccess', 'chappas')
   params = dict()
   for k in data:
    if k in excluded:
@@ -419,6 +494,7 @@ def record_command(data, endpoint, method, commands=None):
    if 'pass' in k.lower():
     continue
    params[k] = data[k]
+  commands = [mask_secrets(c) for c in (commands or [])]
   entry = {
    'date': datetime.now().strftime('%m/%d/%Y'),
    'time': datetime.now().strftime('%H:%M:%S'),
@@ -851,7 +927,7 @@ def postchange(cmndstring,host='leader'):
     except:
         return 'host is not ready'
  with open('/TopStordata/tempdata','a') as f:
-  f.write(str((ownerip, str(msg),'recvreply',myhost))+'\n')
+  f.write(mask_secrets(str((ownerip, str(msg),'recvreply',myhost)))+'\n')
  sendhost(ownerip, str(msg),'recvreply',myhost)
  return 'queued'
 
@@ -1643,6 +1719,11 @@ def volumesinfo(prot='all'):
       volgrps.append(group[1])
    volumes.append(deepcopy(allinfo['volumes'][volume]))
    volumes[-1]['groups'] = deepcopy(volgrps)
+   if 'chappas' in volumes[-1]:
+    # QSD5.323 (test 653): never the CHAP secret (nor its placeholder) in an answer: chap true/false and the CHAP user
+    volumes[-1]['chap'] = chap_on(volumes[-1].pop('chappas'))
+    if not volumes[-1]['chap']:
+     volumes[-1]['chapuser'] = ''
  return volumes
 
 
@@ -1966,8 +2047,22 @@ def volumecreate(data):
  if 'groups' in data:
   data['groups'] = only_everyone(data['groups'])
  if 'ISCSI' in data['type']:
-  data['chapuser']='MoatazNegm'
-  data['chappas']='MezoAdmin'
+  # QSD5.323 (test 653): the request's CHAP user/secret (checked, nothing queued on a refusal); none = a LUN without CHAP
+  chapuser = str(data.get('chapuser', '') or '')
+  secret = str(data.pop('chappas', '') or '')
+  err, msg = chap_check(chapuser, secret)
+  if not err:
+   err, msg = chap_mixcheck(data['ipaddress'], '', chapuser if secret else '')
+  if err:
+   return {'response': 'error', 'error': err, 'message': msg, 'name': data.get('name', ''), 'type': data['type']}
+  if secret:
+   data['chappas'] = chap_encrypt(secret)
+   secret = ''
+   if not data['chappas']:
+    return {'response': 'error', 'error': 'chapencrypt', 'message': 'the CHAP secret could not be stored: nothing changed', 'name': data.get('name', '')}
+  else:
+   chapuser, data['chappas'] = CHAP_NONE, CHAP_NONE
+  data['chapuser'] = chapuser
   datastr = data['pool']+' '+data['name']+' '+data['size']+' '+data['ipaddress']+' '+data['Subnet']+' '+data['portalport']+' '+data['initiators']+' '+data['chapuser']+' '+data['chappas']+' '+data['active']+' '+data['user']+' '+data['owner']+' '+data['user']
  elif 'CIFSdom' in data['type']:
 
@@ -2000,9 +2095,9 @@ def volumecreate(data):
   datastr = data['pool']+' '+data['name']+' '+data['size']+' '+data['groups']+' '+data['ipaddress']+' '+data['Subnet']+' '+data['active']+' '+data['user']+' '+data['owner']+' '+data['user']
  print('#############################')
  with open('/TopStordata/volcreate','a') as f:
-    f.write(str(data)+'\n'+'owner '+str(data['owner'])+'\n')
- print(data)
- print(datastr)
+    f.write(str(masked(data))+'\n'+'owner '+str(data['owner'])+'\n')
+ print(masked(data))
+ print(mask_secrets(datastr))
  print('###########################')
  if 'ISCSI' not in data['type']:
   # data efficiency of the new volume: both on unless the request says off (the scripts read these two words anywhere on the line)
@@ -2013,6 +2108,11 @@ def volumecreate(data):
  #msg={'req': 'Pumpthis', 'reply':z}
  #sendhost(ownerip, str(msg),'recvreply',myhost)
  postchange(cmndstring,data['owner'])
+ if 'ISCSI' in data['type']:
+  # the answer names the CHAP user and whether CHAP is on, never the secret (nor its encrypted form)
+  data['chap'] = chap_on(data.pop('chappas', ''))
+  if not data['chap']:
+   data['chapuser'] = ''
  return data
 
 def getlogin(token):
@@ -2174,8 +2274,36 @@ def volumeconfig(data):
   # again and reports refused/noprivilege)
   if not has_privilege('ISCSI', data.get('user', '')):
    return {'response': 'error', 'volume': data['volume'], 'changestatus': 'refused', 'message': 'no ISCSI privilege: the LUN was not changed'}
-  data['chapuser']='MoatazNegm'
-  chappas = 'MezoAdmin'
+  # QSD5.323 (test 653): CHAP change. No chapuser/chappas = keep the current CHAP setting; chappas alone = new secret for the
+  # current user; chapuser alone = new user, same secret; both empty = CHAP off. Checked before anything is queued.
+  curon = chap_on(volume.get('chappas'))
+  curuser = str(volume.get('chapuser', '')) if curon else ''
+  hasuser, haspas = 'chapuser' in data, 'chappas' in data
+  reqpas = str(data.pop('chappas', '') or '')
+  requser = str(data.get('chapuser', '') or '')
+  chappas = CHAP_SET if curon else CHAP_NONE
+  newuser = curuser
+  if haspas and reqpas:
+   newuser = requser or curuser
+   err, msg = chap_check(newuser, reqpas)
+  elif (haspas or hasuser) and not requser:
+   newuser, err, msg = '', None, None
+   chappas = CHAP_NONE
+  elif hasuser:
+   newuser = requser
+   err, msg = chap_check(requser, 'x'*12) if curon else ('chapincomplete', 'CHAP needs both chapuser and chappas (this LUN has no CHAP yet): nothing changed')
+  else:
+   err, msg = None, None
+  if not err:
+   err, msg = chap_mixcheck(data['ipaddress'], data['volume'], newuser)
+  if err:
+   return {'response': 'error', 'error': err, 'volume': data['volume'], 'changestatus': 'refused', 'message': msg}
+  if haspas and reqpas:
+   chappas = chap_encrypt(reqpas)
+   reqpas = ''
+   if not chappas:
+    return {'response': 'error', 'error': 'chapencrypt', 'volume': data['volume'], 'changestatus': 'refused', 'message': 'the CHAP secret could not be stored: nothing changed'}
+  data['chapuser'] = newuser if newuser else CHAP_NONE
   if 'initiators' not in data:
    data['initiators'] = volume['initiators']
   # one positional argument: IQNs separated by commas (space, comma or new line accepted); an empty list is the sentinel, so the
@@ -2188,7 +2316,12 @@ def volumeconfig(data):
   # only the volume fields go into the cached record (never the token, the CHAP secret or the request's response field)
   for ele in ('ipaddress', 'portalport', 'initiators'):
    volume[ele] = data[ele]
-  datastr = volume['pool']+' '+volume['name']+' '+str(volume['quota'])+' '+data['ipaddress']+' '+str(volume['Subnet'])+' '+data['portalport']+' '+data['initiators']+' '+data['chapuser']+' '+chappas+' '+volume['statusmount']+' '+data['user']+' '+data['owner']+' '+data['user']
+  volume['chapuser'] = data['chapuser']
+  volume['chappas'] = CHAP_SET if chap_on(chappas) else CHAP_NONE
+  data['chap'] = chap_on(chappas)
+  if not data['chap']:
+   data['chapuser'] = CHAP_NONE
+  datastr =volume['pool']+' '+volume['name']+' '+str(volume['quota'])+' '+data['ipaddress']+' '+str(volume['Subnet'])+' '+data['portalport']+' '+data['initiators']+' '+data['chapuser']+' '+chappas+' '+volume['statusmount']+' '+data['user']+' '+data['owner']+' '+data['user']
  else:
 
   if 'groups' in data and len(data['groups']) < 1: 
@@ -2264,6 +2397,8 @@ def volumeconfig(data):
 # msg={'req': 'Pumpthis', 'reply':z}
 # sendhost(ownerip, str(msg),'recvreply',myhost)
  #config(data)
+ if data.get('chapuser') == CHAP_NONE:
+  data['chapuser'] = ''
  return data
 
 @app.route('/api/v1/user/changepass', methods=['GET','POST'])

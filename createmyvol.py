@@ -15,8 +15,9 @@ def createvol(*args):
  typep = args[8]
  vtype = typep
  if 'ISCSI' in typep:
-  chapuser = 'MoatazNegm'
-  chappas = 'MezoAdmin'
+  # QSD5.323: a replica LUN has no CHAP (it always got the old built-in pair, which never enforced CHAP)
+  chapuser = 'NoCHAP'
+  chappas = 'NoCHAP'
   portalport = args[9]
   initiators = args[10]
   datastr = leaderip+' '+pool+' '+name+' '+size+' '+ipaddress+' '+Subnet+' '+portalport+' '+initiators+' '+chapuser+' '+chappas+' disabled '+user+' '+owner+' '+user

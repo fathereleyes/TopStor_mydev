@@ -87,8 +87,11 @@ then
     ipsubnet=`echo $l | awk -F'/' '{print $4}'`
     portalport=`echo $l | awk -F'/' '{print $5}'`
     targetiqn=`echo $l | awk -F'/' '{print $6}'`
-    chapuser=`echo $l | awk -F'/' '{print $8}'`
-    chappas=`echo $l | awk -F'/' '{print $9}'`
+    chapuser=`echo $l | awk -F'/' '{print $7}'`
+    chappas=`echo $l | awk -F'/' '{print $8}'`
+    # QSD5.323 (test 653): CHAPset = the secret is in /<pool>/.chap.<volume>; any other value (the old built-in pair) = no CHAP
+    case $chappas in CHAPset) ;; *) chappas=NoCHAP; chapuser=NoCHAP ;; esac
+    # (chapuser/chappas: fields 7/8 as in the other branch; active is read as before)
     active=`echo $l | awk -F'/' '{print $10}'`
     echo $ipsubnet > /TopStordata/ISCSItmp
     yes | cp shareiscsi.txt /TopStordata/iscsi.${name}
@@ -138,6 +141,8 @@ then
    targetiqn=`echo $l | awk -F'/' '{print $6}'`
    chapuser=`echo $l | awk -F'/' '{print $7}'`
    chappas=`echo $l | awk -F'/' '{print $8}'`
+   # QSD5.323 (test 653): CHAPset = the secret is in /<pool>/.chap.<volume>; any other value (the old built-in pair) = no CHAP
+   case $chappas in CHAPset) ;; *) chappas=NoCHAP; chapuser=NoCHAP ;; esac
    active=`echo $l | awk -F'/' '{print $9}'`
    yes | cp shareiscsi.txt /TopStordata/iscsi.${name}
    shortname=`echo ${name} | rev | cut -d_ -f2- | rev`

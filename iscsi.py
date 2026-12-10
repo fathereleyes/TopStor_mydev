@@ -55,5 +55,6 @@ if __name__=='__main__':
  vtype = sys.argv[10]
  initqueue(leaderip, myhost)
  with open('/root/cifspytmp','w') as f:
-  f.write(str(sys.argv))
+  # QSD5.323 (test 653): the chappas argument is masked in the dump
+  f.write(str(sys.argv[:14]+['***']+sys.argv[15:]))
  create(leader, leaderip, myhost, myhostip, etcdip, pool, name, ipaddr, ipsubnet, vtype,*sys.argv[11:])

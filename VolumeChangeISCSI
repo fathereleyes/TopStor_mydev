@@ -4,7 +4,7 @@ cd /TopStor/
 # QSD5.322 (test 650 step 4): the arguments are the layout fapi volumeconfig sends, the same as VolumeCreateISCSI:
 #  leaderip pool name quota ipaddress subnet portalport initiators chapuser chappas active userreq owner userreq
 # (the old parser had no leaderip slot: it read userreq = 'active', privthis.sh refused and the change was silently ignored)
-echo $@ | awk '{$10="***"; print}' > /root/volchange
+( umask 077; echo $@ | awk '{$10="***"; print}' > /root/volchange ); chmod 600 /root/volchange
 leaderip=`echo $@ | awk '{print $1}'`;
 pDG=`echo $@ | awk '{print $2}'`;
 name=`echo $@ | awk '{print $3}'`;
@@ -37,6 +37,10 @@ then
 fi
  docker exec etcdclient /TopStor/logmsg.py VolCst01 info $userreq $name
  echo name=$name
+ # QSD5.323 (test 653): a new CHAP secret (encrypted form from fapi) goes root-only into /<pool>/.chap.<volume>; CHAPset keeps the
+ # stored one, NoCHAP (or the old built-in value) = no CHAP. From here on only the placeholder is used.
+ chappas=`/pace/iscsichap.sh store $DG $name $chappas`
+ [ "$chappas" = NoCHAP ] && chapuser=NoCHAP
  old=`zfs get -H -o value ip:addr,ip:subnet,ip:portalport $DG/$name | tr '\n' ' '`
  oldipaddr=`echo $old | awk '{print $1}'`; oldipsubnet=`echo $old | awk '{print $2}'`; oldport=`echo $old | awk '{print $3}'`
  echo got ip $ipaddr old $old
@@ -101,10 +105,12 @@ fi
   grep -q -x "PORTAL $ipaddr:$portalport" $st || echo "/iscsi/$tgt/tpg1/portals create $ipaddr $portalport" >> $cmds
   [ $oldportfree = yes ] && grep -q -x "PORTAL $ipaddr:$oldport" $st && echo "/iscsi/$tgt/tpg1/portals delete $ipaddr $oldport" >> $cmds
   echo "/iscsi/$tgt/tpg1 ls" >> $cmds
-  echo saveconfig >> $cmds
   echo targetcli batch:; cat $cmds
   targetcli < $cmds > $cmds.out 2>&1
   grep -q -- "-$myhost-$name " $cmds.out && lunok=yes || lunok=no
+  # CHAP of the LUN's initiators (QSD5.323: through configfs, never on a command line), then one saveconfig
+  /pace/iscsichap.sh apply $DG $name $ipaddr $chapuser $chappas $initiators || lunok=no
+  targetcli saveconfig > /dev/null 2>&1
  else
   /pace/delzfsvolumetarget $DG $name $userreq
   # the node ACLs of this address's target that are not in the new list and map no other LUN (this volume's LUN went with its
@@ -121,7 +127,7 @@ fi
   # sentinel as an initiator name)
   for i in $(echo $initiators | sed "s/,/ /g")
   do
-#pdhcp2524812990 pool1is_250024055 10.11.11.11 3263 iqn.1991-05.com.microsoft:desktop-jckvhk3 MoatazNegm MezoAdmin
+#pdhcp2524812990 pool1is_250024055 10.11.11.11 3263 iqn.1991-05.com.microsoft:desktop-jckvhk3 MoatazNegm ***
    echo /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser '***'
    /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser $chappas
   done
@@ -137,7 +143,7 @@ fi
  sed -i "s/$oldipsubnet/$ipsubnet/g" /$DG/iscsi.$name
  # one zfs set (each one waits for a txg sync)
  /sbin/zfs set ip:addr=$ipaddr ip:subnet=$ipsubnet ip:portalport=$portalport status:mount=$active $DG/$name
-#pdhcp2524812990 pool1is 3G 10.11.11.11 24 3263 iqn.1991-05.com.microsoft:desktop-jckvhk3 MoatazNegm MezoAdmin admin dhcp19503 admin
+#pdhcp2524812990 pool1is 3G 10.11.11.11 24 3263 iqn.1991-05.com.microsoft:desktop-jckvhk3 MoatazNegm *** admin dhcp19503 admin
  yes | cp shareiscsi.txt /TopStordata/iscsi.${name}
  shortname=`echo ${name} | rev | cut -d_ -f2- | rev`
  sed -i "s/Vtype/ISCSI/g"  /TopStordata/iscsi.${name}

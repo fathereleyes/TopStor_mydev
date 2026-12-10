@@ -1,6 +1,8 @@
 #!/bin/sh
 cd /TopStor
-echo $@ > /root/volcreateiscsi
+# QSD5.323 (test 653): the chappas slot ($10) is masked in the dump; the root-only dump files are mode 600
+( umask 077; echo $@ | awk '{$10="***"; print}' > /root/volcreateiscsi ); chmod 600 /root/volcreateiscsi
+( umask 077; touch /root/volcreate /root/volactivateparam ); chmod 600 /root/volcreate /root/volactivateparam
 leaderip=`echo $@ | awk '{print $1}'`;
 shortname=`echo $@ | awk '{print $3}'`;
 echo $shortname | grep '_repli'
@@ -89,6 +91,10 @@ echo  /sbin/zfs create -V $quota -o dedup=on -o compression=lz4  $DG/$name
  /sbin/zfs set status:mount=$active $DG/$name
  pool=$DG
  path='/'${pool}'/'${name}
+ # QSD5.323 (test 653): the CHAP secret (encrypted form from fapi) goes root-only into /<pool>/.chap.<volume>; from here on
+ # every record, file and argument carries only the placeholder CHAPset (or NoCHAP for a LUN without CHAP)
+ chappas=`/pace/iscsichap.sh store $DG $name $chappas`
+ [ "$chappas" = NoCHAP ] && chapuser=NoCHAP
  yes | cp shareiscsi.txt /TopStordata/iscsi.${name}
  sed -i "s/Vtype/ISCSI/g"  /TopStordata/iscsi.${name}
  sed -i "s/Rpool/$pool/g"  /TopStordata/iscsi.${name}

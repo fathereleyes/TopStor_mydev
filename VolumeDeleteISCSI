@@ -44,7 +44,7 @@ then
    docker exec etcdclient /TopStor/logmsg.py ISCSI1001 error $userreq $volname
    echo /sbin/zfs destroy -rf $DG/$volname >/root/errorVolumeDeleteISCSI
  else
-  rm -rf /$DG/iscsi.$volname /TopStordata/iscsi.$volname
+  rm -rf /$DG/iscsi.$volname /TopStordata/iscsi.$volname /$DG/.chap.$volname
   /pace/etcddel.py $leaderip volume $volname
   # QSD5.242: the target of the address (iqn.2016-03.com.<ip without dots>:data) and the address itself stay behind when
   # the last LUN of the target is gone; remove both, otherwise the target is still discoverable and the address still answers
