@@ -2170,15 +2170,25 @@ def volumeconfig(data):
  datastr = ''
  data['owner'] = allinfo['hosts'][allinfo['pools'][volume['pool']]['host']]['name']
  if 'ISCSI' in data['type']:
+  # QSD5.322 (test 650): refused before anything is queued when the user lacks the ISCSI privilege (VolumeChangeISCSI checks
+  # again and reports refused/noprivilege)
+  if not has_privilege('ISCSI', data.get('user', '')):
+   return {'response': 'error', 'volume': data['volume'], 'changestatus': 'refused', 'message': 'no ISCSI privilege: the LUN was not changed'}
   data['chapuser']='MoatazNegm'
-  data['chappas']='MezoAdmin'
+  chappas = 'MezoAdmin'
   if 'initiators' not in data:
    data['initiators'] = volume['initiators']
+  # one positional argument: IQNs separated by commas (space, comma or new line accepted); an empty list is the sentinel, so the
+  # script's arguments cannot shift
+  inis = [x for x in re.split(r'[\s,]+', str(data['initiators'])) if x and x != 'This_lun_is_not_mapped']
+  data['initiators'] = ','.join(inis) if inis else 'This_lun_is_not_mapped'
   if 'portalport' not in data:
    data['portalport'] = volume['portalport']
-  for ele in data:
-   volume[ele] = data[ele] 
-  datastr = volume['pool']+' '+volume['name']+' '+str(volume['quota'])+' '+data['ipaddress']+' '+str(volume['Subnet'])+' '+data['portalport']+' '+data['initiators']+' '+data['chapuser']+' '+data['chappas']+' '+volume['statusmount']+' '+data['user']+' '+data['owner']+' '+data['user']
+  data['portalport'] = str(data['portalport'])
+  # only the volume fields go into the cached record (never the token, the CHAP secret or the request's response field)
+  for ele in ('ipaddress', 'portalport', 'initiators'):
+   volume[ele] = data[ele]
+  datastr = volume['pool']+' '+volume['name']+' '+str(volume['quota'])+' '+data['ipaddress']+' '+str(volume['Subnet'])+' '+data['portalport']+' '+data['initiators']+' '+data['chapuser']+' '+chappas+' '+volume['statusmount']+' '+data['user']+' '+data['owner']+' '+data['user']
  else:
 
   if 'groups' in data and len(data['groups']) < 1: 
@@ -2198,8 +2208,35 @@ def volumeconfig(data):
    _delleader(leaderip, qkey)
   except Exception:
    pass
+ ckey = 'volchange/'+volume['name']
+ if 'ISCSI' in data['type']:
+  try:
+   _delleader(leaderip, ckey)
+  except Exception:
+   pass
  cmndstring = '/TopStor/VolumeChange'+data['type']+' '+leaderip+' '+datastr
  postchange(cmndstring,data['owner'])
+ if 'ISCSI' in data['type']:
+  # QSD5.322 (test 650): the change runs on the owner (queued); VolumeChangeISCSI writes volchange/<volume> = ok | refused/<code> |
+  # failed/<code> to the leader's etcd, so the reply says applied only after the owner confirmed it
+  answer = ''
+  for _i in range(60):
+   time.sleep(1)
+   try:
+    answer = str(_getleader(leaderip, ckey)[0])
+   except Exception:
+    answer = ''
+   if answer == 'ok' or answer.startswith('refused/') or answer.startswith('failed/'):
+    break
+  if answer == 'ok':
+   data['changestatus'] = 'applied'
+  elif answer.startswith('refused/') or answer.startswith('failed/'):
+   data['response'] = 'error'
+   data['changestatus'] = answer.split('/')[0]
+   data['message'] = 'the LUN change was not applied ('+answer+', see the notifications)'
+  else:
+   data['changestatus'] = 'pending'
+   data['message'] = 'the LUN change is queued on '+data['owner']+' and not confirmed yet (see the notifications)'
  if newquota != 'keep':
   # the change runs on the owner (queued): VolumeQuotaChange writes quotachange/<volume> = ok/<quota> | refused/<code> to the
   # leader's etcd; the reply reports the quota as applied only after that answer

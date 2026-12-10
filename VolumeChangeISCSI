@@ -1,39 +1,51 @@
 #!/bin/sh
 export ETCDCTL_API=3
 cd /TopStor/
-echo $@ > /root/volchange
-leaderip=` ./etcdgetlocal.py leaderip `
-name=`echo $@ | awk '{print $2}'`;
-pDG=`echo $@ | awk '{print $1}'`;
-quota=`echo $@ | awk '{print $3}'`;
-ipaddr=`echo $@ | awk '{print $4}'`;
-ipsubnet=`echo $@ | awk '{print $5}'`;
-active=`echo $@ | awk '{print $6}'`;
+# QSD5.322 (test 650 step 4): the arguments are the layout fapi volumeconfig sends, the same as VolumeCreateISCSI:
+#  leaderip pool name quota ipaddress subnet portalport initiators chapuser chappas active userreq owner userreq
+# (the old parser had no leaderip slot: it read userreq = 'active', privthis.sh refused and the change was silently ignored)
+echo $@ | awk '{$10="***"; print}' > /root/volchange
+leaderip=`echo $@ | awk '{print $1}'`;
+pDG=`echo $@ | awk '{print $2}'`;
+name=`echo $@ | awk '{print $3}'`;
+quota=`echo $@ | awk '{print $4}'`;
+ipaddr=`echo $@ | awk '{print $5}'`;
+ipsubnet=`echo $@ | awk '{print $6}'`;
 portalport=`echo $@ | awk '{print $7}'`;
 initiators=`echo $@ | awk '{print $8}'`;
 chapuser=`echo $@ | awk '{print $9}'`;
 chappas=`echo $@ | awk '{print $10}'`;
+active=`echo $@ | awk '{print $11}'`;
+userreq=` echo $@ | awk '{print $12}'`;
+[ -z "$leaderip" ] && leaderip=`docker exec etcdclient /TopStor/etcdgetlocal.py leaderip`
 myhost=`hostname -s`;
-userreq=` echo $@ | awk '{print $11}'`;
 DG=`echo $pDG `;
+nomap='This_lun_is_not_mapped'
+# an empty list is the sentinel; the sentinel next to real initiators is dropped
+initiators=`echo $initiators | sed "s/,/ /g" | tr ' ' '\n' | grep -v -x -e '' -e "$nomap" | tr '\n' ',' | sed 's/,$//'`
+[ -z "$initiators" ] && initiators=$nomap
+# the result for volumes/config (it waits for volchange/<volume> = ok | refused/<code> | failed/<code> on the leader)
+report() { [ -n "$leaderip" ] && /pace/etcdput.py $leaderip volchange/$name "$1" >/dev/null 2>&1; }
 privilege="ISCSI";
 contrun=`./privthis.sh $privilege $userreq`;
-if [[ $contrun == 'true' ]]
+if [[ $contrun != 'true' ]]
 then
- /TopStor/logmsg.py VolCst01 info $userreq $name
+ # a refused change is logged and reported, never silently skipped
+ docker exec etcdclient /TopStor/logmsg.py VolCfa01 error $userreq $name
+ report refused/noprivilege
+ exit 1
+fi
+ docker exec etcdclient /TopStor/logmsg.py VolCst01 info $userreq $name
  echo name=$name
- myhost=`hostname -s`
- older=`ETCDCTL_API=3 /pace/etcdgetlocal.py volumes $name `
- echo /pace/etcdput.py $leaderip volumes/ISCSI/$myhost/$DG/$name $DG/$name/$ipaddr/$ipsubnet/$portalport/$initiators/$chapuser/$chappas/$active
  /pace/etcdput.py $leaderip volumes/ISCSI/$myhost/$DG/$name $DG/$name/$ipaddr/$ipsubnet/$portalport/$initiators/$chapuser/$chappas/$active
   stamp=`date +%s`
-  leader=` ./etcdgetlocal.py leader `
+  leader=`docker exec etcdclient /TopStor/etcdgetlocal.py leader`
   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/${DG}_$name/request volumes_$stamp
   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/${DG}_$name/request/$leader volumes_$stamp
- #/pace/broadcasttolocal.py volumes/ISCSI/$myhost/$DG/$name $DG/$name/$ipaddr/$ipsubnet/$portalport/$initiators/$chapuser/$chappas/$active
  oldipaddr=`zfs get -H ip:addr $DG/$name | awk '{print $3}'`
  echo got ip $ipaddr
  oldipsubnet=`zfs get -H ip:subnet $DG/$name | awk '{print $3}'`
+ oldport=`zfs get -H ip:portalport $DG/$name | awk '{print $3}'`
  sed -i "s/$oldipaddr/$ipaddr/g" /$DG/iscsi.$name
  sed -i "s/$oldipsubnet/$ipsubnet/g" /$DG/iscsi.$name
  /sbin/zfs set ip:addr=$ipaddr $DG/$name
@@ -60,15 +72,46 @@ then
  sed -i "s/ACTIVE/$active/g" /TopStordata/iscsi.${name}
  yes | cp /TopStordata/iscsi.${name} /$DG/
  /pace/delzfsvolumetarget $DG $name $userreq
+ tgt=iqn.2016-03.com.`echo $ipaddr | sed 's/\.//g'`:data
+ # the node ACLs of this address's target that are not in the new list and map no other LUN (this volume's LUN went with its
+ # backstore just above) are deleted: a removed initiator must not log in any more
+ targetcli ls iscsi/$tgt/tpg1/acls 1 2>/dev/null | awk '/Mapped LUNs/ {n=$NF; gsub(/[^0-9]/,"",n); print $2, n}' | while read acl nluns
+ do
+  echo ",$initiators," | grep -q ",$acl," && continue
+  if [ "$nluns" = "0" ]; then
+   echo targetcli iscsi/$tgt/tpg1/acls delete $acl
+   targetcli iscsi/$tgt/tpg1/acls delete $acl
+  fi
+ done
+ # for the sentinel addzfsvolumeastarget.sh makes the backstore, the LUN and the portal again and no ACL (targetcli refuses the
+ # sentinel as an initiator name): no initiator reaches the LUN, and etcd/zfs keep the sentinel so the list shows it
  for i in $(echo $initiators | sed "s/,/ /g")
  do
 #pdhcp2524812990 pool1is_250024055 10.11.11.11 3263 iqn.1991-05.com.microsoft:desktop-jckvhk3 MoatazNegm MezoAdmin
-  echo /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser $chappas 
-  /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser $chappas 
-  
-    # call your procedure/other scripts here below
+  echo /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser '***'
+  /pace/addzfsvolumeastarget.sh $DG $name $ipaddr $portalport $i $chapuser $chappas
  done
- /pace/putzpool.py 
- /TopStor/logmsg.py VolCsu01 info $userreq $name
+ # a changed port: the old portal of this address goes when no other LUN of the address still uses that port
+ if [ "$oldipaddr" = "$ipaddr" ] && [ -n "$oldport" ] && [ "$oldport" != "-" ] && [ "$oldport" != "$portalport" ]
+ then
+  inuse=0
+  for o in `zfs get -H -o name,value -t volume ip:addr | awk -v ip=$ipaddr '$2==ip {print $1}' | grep -v -x "$DG/$name"`
+  do
+   [ "`zfs get -H -o value ip:portalport $o`" = "$oldport" ] && inuse=1
+  done
+  if [ $inuse -eq 0 ]; then
+   echo targetcli iscsi/$tgt/tpg1/portals delete $ipaddr $oldport
+   targetcli iscsi/$tgt/tpg1/portals delete $ipaddr $oldport
+   targetcli saveconfig
+  fi
+ fi
+ /pace/putzpool.py
+ if targetcli ls iscsi/$tgt/tpg1/luns 2>/dev/null | grep -q -- "-$myhost-$name "
+ then
+  docker exec etcdclient /TopStor/logmsg.py VolCsu01 info $userreq $name
+  report ok
+ else
+  docker exec etcdclient /TopStor/logmsg.py VolCfa01 error $userreq $name
+  report failed/target
+ fi
  echo ready ;
-fi
