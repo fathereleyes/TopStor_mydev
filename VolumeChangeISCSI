@@ -37,35 +37,9 @@ then
 fi
  docker exec etcdclient /TopStor/logmsg.py VolCst01 info $userreq $name
  echo name=$name
- oldipaddr=`zfs get -H ip:addr $DG/$name | awk '{print $3}'`
- echo got ip $ipaddr
- oldipsubnet=`zfs get -H ip:subnet $DG/$name | awk '{print $3}'`
- oldport=`zfs get -H ip:portalport $DG/$name | awk '{print $3}'`
- sed -i "s/$oldipaddr/$ipaddr/g" /$DG/iscsi.$name
- sed -i "s/$oldipsubnet/$ipsubnet/g" /$DG/iscsi.$name
- /sbin/zfs set ip:addr=$ipaddr $DG/$name
- /sbin/zfs set ip:subnet=$ipsubnet $DG/$name
- /sbin/zfs set ip:portalport=$portalport $DG/$name
- /sbin/zfs set status:mount=$active $DG/$name
-#pdhcp2524812990 pool1is 3G 10.11.11.11 24 3263 iqn.1991-05.com.microsoft:desktop-jckvhk3 MoatazNegm MezoAdmin admin dhcp19503 admin
- yes | cp shareiscsi.txt /TopStordata/iscsi.${name}
- shortname=`echo ${name} | rev | cut -d_ -f2- | rev`
- sed -i "s/Vtype/ISCSI/g"  /TopStordata/iscsi.${name}
- sed -i "s/Rpool/$DG/g"  /TopStordata/iscsi.${name}
- sed -i "s/Rname/$name/g"  /TopStordata/iscsi.${name}
- sed -i "s/Ripadd/$ipaddr/g"  /TopStordata/iscsi.${name}
- sed -i "s/Ripsub/$ipsubnet/g"  /TopStordata/iscsi.${name}
- sed -i "s/SHORTNAME/$shortname/g"  /TopStordata/iscsi.${name}
- sed -i "s/NAMECIFS/$name/g"  /TopStordata/iscsi.${name}
- sed -i "s/POOL/$DG/g" /TopStordata/iscsi.${name}
- sed -i "s/IPADDRESS/$ipaddr/g" /TopStordata/iscsi.${name}
- sed -i "s/IPSUBNET/$ipsubnet/g" /TopStordata/iscsi.${name}
- sed -i "s/PORTALPORT/$portalport/g" /TopStordata/iscsi.${name}
- sed -i "s/TARGETIQN/$initiators/g" /TopStordata/iscsi.${name}
- sed -i "s/CHAPUSER/$chapuser/g" /TopStordata/iscsi.${name}
- sed -i "s/CHAPPAS/$chappas/g" /TopStordata/iscsi.${name}
- sed -i "s/ACTIVE/$active/g" /TopStordata/iscsi.${name}
- yes | cp /TopStordata/iscsi.${name} /$DG/
+ old=`zfs get -H -o value ip:addr,ip:subnet,ip:portalport $DG/$name | tr '\n' ' '`
+ oldipaddr=`echo $old | awk '{print $1}'`; oldipsubnet=`echo $old | awk '{print $2}'`; oldport=`echo $old | awk '{print $3}'`
+ echo got ip $ipaddr old $old
  tgt=iqn.2016-03.com.`echo $ipaddr | sed 's/\.//g'`:data
  disk=`ls -l /dev/zvol/$DG/$name | awk -F'/' '{print $NF}'`
  bs=$disk-$myhost-$name
@@ -158,6 +132,30 @@ fi
   fi
   targetcli ls iscsi/$tgt/tpg1/luns 2>/dev/null | grep -q -- "-$myhost-$name " && lunok=yes || lunok=no
  fi
+ # the zfs properties and the iscsi.<volume> file after the target work too
+ sed -i "s/$oldipaddr/$ipaddr/g" /$DG/iscsi.$name
+ sed -i "s/$oldipsubnet/$ipsubnet/g" /$DG/iscsi.$name
+ # one zfs set (each one waits for a txg sync)
+ /sbin/zfs set ip:addr=$ipaddr ip:subnet=$ipsubnet ip:portalport=$portalport status:mount=$active $DG/$name
+#pdhcp2524812990 pool1is 3G 10.11.11.11 24 3263 iqn.1991-05.com.microsoft:desktop-jckvhk3 MoatazNegm MezoAdmin admin dhcp19503 admin
+ yes | cp shareiscsi.txt /TopStordata/iscsi.${name}
+ shortname=`echo ${name} | rev | cut -d_ -f2- | rev`
+ sed -i "s/Vtype/ISCSI/g"  /TopStordata/iscsi.${name}
+ sed -i "s/Rpool/$DG/g"  /TopStordata/iscsi.${name}
+ sed -i "s/Rname/$name/g"  /TopStordata/iscsi.${name}
+ sed -i "s/Ripadd/$ipaddr/g"  /TopStordata/iscsi.${name}
+ sed -i "s/Ripsub/$ipsubnet/g"  /TopStordata/iscsi.${name}
+ sed -i "s/SHORTNAME/$shortname/g"  /TopStordata/iscsi.${name}
+ sed -i "s/NAMECIFS/$name/g"  /TopStordata/iscsi.${name}
+ sed -i "s/POOL/$DG/g" /TopStordata/iscsi.${name}
+ sed -i "s/IPADDRESS/$ipaddr/g" /TopStordata/iscsi.${name}
+ sed -i "s/IPSUBNET/$ipsubnet/g" /TopStordata/iscsi.${name}
+ sed -i "s/PORTALPORT/$portalport/g" /TopStordata/iscsi.${name}
+ sed -i "s/TARGETIQN/$initiators/g" /TopStordata/iscsi.${name}
+ sed -i "s/CHAPUSER/$chapuser/g" /TopStordata/iscsi.${name}
+ sed -i "s/CHAPPAS/$chappas/g" /TopStordata/iscsi.${name}
+ sed -i "s/ACTIVE/$active/g" /TopStordata/iscsi.${name}
+ yes | cp /TopStordata/iscsi.${name} /$DG/
  # the volume record and its sync requests after the target work (the target change is what the initiators wait for)
  /pace/etcdput.py $leaderip volumes/ISCSI/$myhost/$DG/$name $DG/$name/$ipaddr/$ipsubnet/$portalport/$initiators/$chapuser/$chappas/$active
   stamp=`date +%s`
