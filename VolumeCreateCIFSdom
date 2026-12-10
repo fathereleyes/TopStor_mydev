@@ -74,6 +74,24 @@ then
  ./VolumeActivateCIFSdom $leaderip vol=$name user=$userreq
  /pace/putzpool.py $leaderip 
  /TopStor/SnapshotCreateHourlytrend $leaderip $DG $name 0 24 7 system 
+ # the share container joins the domain itself; a wrong admin/password left a running share that was not joined, kept its
+ # address and was reported as created (test 649 step 4). Wait for the join (2 minutes at most): no join = a failure
+ # notification and the share is removed again like a user delete (container, address, dataset, records).
+ if echo $active | grep -q active; then
+  joined=no
+  cont=CIFS_${domname}-${ipaddr}
+  for i in `seq 1 24`; do
+   docker exec $cont net ads testjoin 2>&1 | grep -q 'Join is OK' && { joined=yes; break; }
+   sleep 5
+  done
+  if [ $joined = no ]; then
+   echo domain join failed for $cont >> /root/volcreate
+   docker exec etcdclient /TopStor/logmsg.py CIFS1034 error $userreq $DG/$name $domname
+   /TopStor/VolumeDeleteCIFS $leaderip $DG $name CIFS $userreq
+   docker exec etcdclient /TopStor/logqueue.py `basename "$0"` stop $userreq
+   exit
+  fi
+ fi
  docker exec etcdclient /TopStor/logmsg.py NFS1007 info $userreq $DG/$name
 fi
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` stop $userreq 
