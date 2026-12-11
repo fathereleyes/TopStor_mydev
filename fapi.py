@@ -2060,6 +2060,33 @@ def once_name_taken(pool, volume, name):
    return snap.get('name')
  return ''
 
+# QSD5.330 (test 663 step 6): the period scripts clamped every/keep below 1 (and a non-number such as keep=abc) to 1 and wrote
+# the cron line anyway; sminute/stime/the weekly day were not checked at all. A schedule value that is not a whole number in
+# range is refused here, before anything is queued: every/keep >= 1, Hourly sminute 0-59, Weekly stime HH:MM (24 h) and the
+# weekly day (every) as a cron day of week (Sun..Sat or 0-7, lists/ranges with , and -).
+_SNAP_DOW = r'(?:[0-7]|sun|mon|tue|wed|thu|fri|sat)'
+def snapshot_schedule_refusal(data):
+ kind = data.get('snapsel')
+ if kind not in ('Minutely', 'Hourly', 'Weekly'):
+  return ''
+ def val(k):
+  return str(data.get(k, '')).strip()
+ checks = [('keep', re.fullmatch(r'[1-9]\d*', val('keep')), 'a whole number of 1 or more')]
+ if kind == 'Weekly':
+  checks.insert(0, ('every', re.fullmatch(_SNAP_DOW+r'(?:[,-]'+_SNAP_DOW+r')*', val('every'), re.I),
+                    'a day of the week (Sun..Sat or 0-7)'))
+  m = re.fullmatch(r'(\d{1,2}):(\d{2})', val('stime'))
+  checks.insert(0, ('stime', m and int(m.group(1)) <= 23 and int(m.group(2)) <= 59, 'a time HH:MM (00:00-23:59)'))
+ else:
+  checks.insert(0, ('every', re.fullmatch(r'[1-9]\d*', val('every')), 'a whole number of 1 or more'))
+ if kind == 'Hourly':
+  checks.insert(0, ('sminute', re.fullmatch(r'\d{1,2}', val('sminute')) and int(val('sminute')) <= 59,
+                    'a minute 0-59'))
+ for k, ok, what in checks:
+  if not ok:
+   return 'invalid value in parameter: '+k+' (must be '+what+')'
+ return ''
+
 @app.route('/api/v1/volumes/snapshots/create', methods=['GET','POST'])
 @login_required
 @audit_command
@@ -2067,6 +2094,9 @@ def volumesnapshotscreate(data):
  global allinfo, myhost
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
+ bad = snapshot_schedule_refusal(data)
+ if bad:
+  return {'response': 'error', 'error': 'invalid', 'snapsel': data.get('snapsel'), 'message': bad+': nothing scheduled'}
  datastr = ''
  getalltime()
  if 'owner' not in data or data['owner'] not in allinfo.get('hosts', {}):
