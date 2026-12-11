@@ -33,13 +33,9 @@ then
  	fi
 
 
-echo $leader | grep $myhost
-if [ $? -eq 0 ];
-then
- stamp=`date +%s`;
-else
- stamp=` echo $@ | awk '{print $7}'`;
-fi
+# QSD5.329 (test 661 step 1): every owner makes its own period id, as the leader always did. A non-leader owner took $7
+# (the receiver for Hourly/Weekly, the user for Minutely), so periods of one volume shared one id.
+stamp=`date +%s`;
 crontab -l > $cronthis
 echo $min  "*"/$every "*" "*" "*" /TopStor/putcron.sh /TopStor/etcdput.py $leaderip call/$stamp /TopStor/Snapshotnowhost::$DG/$FileS::Hourly.$keep.$min.$every.na::$stamp::$receiver 2> txt/err.txt >> $cronthis
 crontab $cronthis 2>> $txtres
@@ -49,7 +45,8 @@ if [[ $err -ge  4  ]]; then
   docker exec etcdclient /TopStor/logmsg.py Snap1038 error $userreq $DG/$FileS 
 else 
   docker exec etcdclient /TopStor/logmsg.py Snap1039 info $userreq  Hourly.$keep.$min.$every.$stamp $DG/$FileS
-  /pace/etcdput.py $etcd Snapperiod/Hourly/$DG/$FileS/$stamp/$receiver  $min%*/$every%*%*%*%/TopStor/Snapshotnowhost%$DG/$FileS%Hourly.$keep.$min.$every.na%$stamp/$receiver
+  # QSD5.329: the period key goes to the leader etcd (as Weekly/Minutely), where the list and etctocron read it
+  /pace/etcdput.py $leaderip Snapperiod/Hourly/$DG/$FileS/$stamp/$receiver  $min%*/$every%*%*%*%/TopStor/Snapshotnowhost%$DG/$FileS%Hourly.$keep.$min.$every.na%$stamp/$receiver
   /pace/etcdput.py $leaderip sync/Snapperiod/_____/request/$myhost Snapperiod_$stamp
   /pace/etcdput.py $leaderip sync/Snapperiod/_____/request Snapperiod_$stamp
 
