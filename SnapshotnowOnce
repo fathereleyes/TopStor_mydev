@@ -22,7 +22,22 @@ shortreceiver=`echo $receiver | awk -F'_' '{print $1}'`
  		etcd=$leaderip
  	fi
 
-docker exec etcdclient /TopStor/logqueue.py `basename "$0"` start system 
+docker exec etcdclient /TopStor/logqueue.py `basename "$0"` start system
+# QSD5.328 (test 660 step 5, user #16): a local Once snapshot whose short name already exists on this volume is refused
+# (stored names are <name>.<epoch>, so zfs itself never collides). fapi.py refuses it first; this covers every other caller.
+echo $receiver | grep -q NoReceiver
+if [ $? -eq 0 ];
+then
+ ename=`echo "$name" | sed 's/\./\\\\./g'`
+ zfs list -H -t snapshot -o name -d 1 $pool/$vol 2>/dev/null | grep -q "@${ename}\.[0-9][0-9]*$"
+ if [ $? -eq 0 ];
+ then
+  echo refused: snapshot name $name already exists on $pool/$vol
+  docker exec etcdclient /TopStor/logmsg.py Snap1047 error $userreq $name $vol
+  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` stop system
+  exit 1
+ fi
+fi
 echo $receiver | grep NoReceiver
 if [ $? -ne 0 ];
 then 

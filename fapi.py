@@ -2047,6 +2047,19 @@ def getnotification(data):
 	 'host':notifbody[2], 'type':notifbody[4], 'user': notifbody[5], 'msgbody': msgbody[1:],'requests':requestdict, 'response':'Ok'}
  return jsonify(notif)
 
+def once_name_taken(pool, volume, name):
+ # the stored name of a snapshot on pool/volume whose short name (the part before the last '.<epoch>') is <name>, else ''
+ name = str(name or '').strip()
+ if not name:
+  return ''
+ for snap in allinfo.get('snapshots', {}).values():
+  if snap.get('volume') != volume or (pool in allinfo.get('pools', {}) and snap.get('pool') != pool):
+   continue
+  short, _, stamp = str(snap.get('name', '')).rpartition('.')
+  if short == name and stamp.isdigit():
+   return snap.get('name')
+ return ''
+
 @app.route('/api/v1/volumes/snapshots/create', methods=['GET','POST'])
 @login_required
 @audit_command
@@ -2070,6 +2083,14 @@ def volumesnapshotscreate(data):
       data['pool'] = allinfo['volumes'][v]['pool']
      data['volume'] = v
      break
+ # QSD5.328 (test 660 step 5, user #16): a Once snapshot is stored as <name>.<epoch>, so ZFS never collides and a repeated
+ # name used to make a second, separate snapshot. A local Once snapshot whose short name already exists on that volume is
+ # refused here, before anything is queued (SnapshotnowOnce refuses it again on the owner).
+ if data.get('snapsel') == 'Once' and data.get('receiver', 'NoReceiver') in ('', 'NoReceiver'):
+  taken = once_name_taken(data.get('pool', ''), data.get('volume', ''), data.get('name', ''))
+  if taken:
+   return {'response': 'error', 'error': 'duplicate', 'name': data.get('name'), 'existing': taken,
+           'message': 'Snapshot name '+str(data.get('name'))+' already exists on this volume ('+taken+'); choose another name'}
  ownerip = allinfo['hosts'][data['owner']]['ipaddress']
  data['leaderip'] = leaderip
  switch = { 'Once':['snapsel','leaderip', 'name','pool','volume'], 'Minutely':['snapsel', 'leaderip', 'pool', 'volume', 'every', 'keep'],
