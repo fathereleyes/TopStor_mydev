@@ -4245,3 +4245,25 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   index-DenoI0G4.js served); all 5 steps of test 657 pass through the page; after the create attempt no dataset, etcd key, .160
   address, MinIO process or port 9000 on either node. Regression: CIFS/NFS/ISCSI (no CHAP)/HOME create and delete cleanly; the
   login, nodes, users, groups, CIFS, NFS, Home, iSCSI, S3, snapshots, disk groups and API keys pages load with a clean console.
+
+## 117. volumes/connections was always empty (no writer ran, SMB-only, wrong case); volumes/stats sizes divided by 2^30 - `QSD5.327` (2026-12-11) `C`
+
+* **Found by:** QC test 658 (QX-059) step 3 (id 6279), QSD5.326: with an NFS mount, an SMB session as qu1 and an iSCSI login from
+  the client all live, `GET volumes/connections` answered `{connections: []}` (validator verdict REAL_APP_BUG).
+* **Cause:** fapi `getconns` only zipped etcd `connections/user` and `connections/dev`; their only writer, pace/activeusers.py,
+  was in the commented zfsping loopers list only, so nothing ever wrote them. Even when run it listed SMB only and filtered the
+  containers on lowercase `cifs` (they are `CIFS-<ip>`), so it matched nothing. zfsping's load gate holds every looper for 80-95 s
+  on a loaded 2-cpu node, so a looper entry alone left the list stale for minutes. fapistats.py levelled sizes that
+  allphysicalinfo already returns as numbers in G again (a 1 G LUN reported 9.6e-10 G; 300 MB written did not show).
+* **Fix:** pace/activeusers.py rewritten (same entry point): per node, for the shares it serves, SMB (smbstatus -b joined with -S),
+  NFS (nfsd clients + established :2049 peers of each NFS-<ip> container) and iSCSI (logged-in ACL sessions of the LIO data
+  targets in configfs, the nodes' own disk targets skipped) -> one key `connections/<host>/<volume>` = json list of
+  `{volume, user, device (client ip), proto}`, written on change, deleted on disconnect or when the volume is gone; the leader drops
+  keys of hosts that left and the old user/dev keys. zfsping runs it in its own child every 15 s (stamp file /tmp/activeusers.stamp,
+  ends with its zfsping). fapi `getconns` reads those keys; fapistats keeps the numbers in G.
+* **Verified live (2 VirtualBox nodes, round b658i13-local):** all 6 steps of test 658 pass, first with node2 as share server and,
+  after a host power cut, again with node1 serving the pools: the three clients are listed within ~15 s of connecting (CIFS entry
+  with user qu1) and the list is empty ~20 s after they close; 300 MB written to NFS and CIFS shows as 0.29296875 G in volumes/stats
+  and as 0.29 in the UI lists. Regression: NFS/CIFS/iSCSI delete clean (containers, addresses, LIO target, etcd and connections
+  keys); a settled NFS create+delete is clean. Seen, not changed: an NFS volume deleted 45 s after its create left its etcd key and
+  address behind (create/delete race); the LUN capacity tooltip says "Thin provisioned" for a thick LUN.
