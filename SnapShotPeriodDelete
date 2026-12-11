@@ -31,6 +31,12 @@ then
  /bin/crontab /TopStordata/thiscron
  /pace/etcddel.py $leaderip Snapperiod $periodel 
  /pace/etcddel.py $leaderip call $periodel 
+ # QSD5.329 (test 661 step 5): the owner marks itself done in the sync below, so on a non-leader owner its local copy
+ # of the period (synckeys) was never removed; $etcd is that local etcd (the leader etcd on a leader owner).
+ if [ "$etcd" != "$leaderip" ]; then
+  /pace/etcddel.py $etcd Snapperiod $periodel
+  /pace/etcddel.py $etcd call $periodel
+ fi
  stamp=`date +%s`;
  /pace/etcdput.py $leaderip sync/Snapperiod/Del_$periodel/request/$myhost Snapperiod_$stamp
  /pace/etcdput.py $leaderip sync/Snapperiod/Del_$periodel/request Snapperiod_$stamp
