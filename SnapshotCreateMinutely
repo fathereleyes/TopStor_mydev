@@ -43,7 +43,9 @@ else
   docker exec etcdclient /TopStor/logmsg.py Snap1036 info $userreq $Minutely.$keep.$every.na.na.$stamp $DG/$FileS
   echo /pace/etcdput.py $etcd Snapperiod/Minutely/$DG/$FileS/$stamp/$receiver  */$every%*%*%*%*%/TopStor/Snapshotnowhost%$DG/$FileS%Minutely.$keep.$every.na.na%$stamp%$receiver
   /pace/etcdput.py $leaderip Snapperiod/Minutely/$DG/$FileS/$stamp/$receiver  */$every%*%*%*%*%/TopStor/Snapshotnowhost%$DG/$FileS%Minutely.$keep.$every.na.na%$stamp%$receiver
-   /pace/etcdput.py $leaderip sync/Snapperiod/____/request/$leader Snapperiod_$stamp
+   # QSD5.329: request/<host> marks that host as done; it is the owner that already has the cron line (as Hourly),
+   # so a leader that is not the owner still rebuilds its cron from the leader etcd.
+   /pace/etcdput.py $leaderip sync/Snapperiod/____/request/$myhost Snapperiod_$stamp
    /pace/etcdput.py $leaderip sync/Snapperiod/____/request Snapperiod_$stamp
 fi;
 fi

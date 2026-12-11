@@ -46,7 +46,9 @@ if [ $? -ne  0 ]; then
 else 
   docker exec etcdclient /TopStor/logmsg.py Snap1033 info $userreq Weekly.$keep.$hr.$min.$every.$stamp $DG/$FileS
   /pace/etcdput.py $leaderip Snapperiod/Weekly/$DG/$FileS/$stamp/$receiver  $min%$hr%*%*%$every%/TopStor/Snapshotnowhost%$DG/$FileS%Weekly.$keep.$hr.$min.$every%$stamp/$receiver
-  /pace/etcdput.py $leaderip sync/Snapperiod/______/request/$leader Snapperiod_$stamp
+  # QSD5.329: request/<host> marks that host as done; it is the owner that already has the cron line (as Hourly),
+  # so a leader that is not the owner still rebuilds its cron from the leader etcd.
+  /pace/etcdput.py $leaderip sync/Snapperiod/______/request/$myhost Snapperiod_$stamp
   /pace/etcdput.py $leaderip sync/Snapperiod/_____/request Snapperiod_$stamp
 fi;
 fi
