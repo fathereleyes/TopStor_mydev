@@ -4267,3 +4267,28 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   and as 0.29 in the UI lists. Regression: NFS/CIFS/iSCSI delete clean (containers, addresses, LIO target, etcd and connections
   keys); a settled NFS create+delete is clean. Seen, not changed: an NFS volume deleted 45 s after its create left its etcd key and
   address behind (create/delete race); the LUN capacity tooltip says "Thin provisioned" for a thick LUN.
+
+## 118. A Once snapshot with an existing name was accepted as a second snapshot - `QSD5.328` (2026-12-11) `C`
+
+* **Found by:** QC test 660 (QX-061) step 5 (id 6292), QSD5.327: on `#/volumes/snapshots` (Once) the name `q061s1` was used again
+  for the same volume; the product answered `Snap1030` and made a second snapshot `q061s1.<epoch2>` (validator verdict
+  REAL_APP_BUG; user decision #16: a duplicate short name must be refused).
+* **Cause:** SnapshotnowOnce stores `<pool>/<vol>@<name>.<epoch>`, so ZFS never collides; neither the page (QSnapshots.jsx), nor
+  fapi `volumesnapshotscreate`, nor SnapshotCreateOnce/SnapshotnowOnce compared the name with the existing snapshots. The page
+  also treated every 200 reply as success (form reset), so a `response: error` reply was never shown.
+* **Fix:** fapi `once_name_taken(pool, volume, name)` (short name = the part before the last `.<digits>`, any snapshot kind on that
+  volume, from allinfo snapshots); `volumesnapshotscreate` refuses a local Once request (no receiver / NoReceiver) whose short name
+  is taken: `{response: error, error: duplicate, existing, message}`, nothing queued. SnapshotnowOnce refuses again on the owner
+  (`zfs list -d 1` of the volume, dots of the name escaped) with the new message `Snap1047` (msgsglobal.txt) and exits 1, for
+  callers that bypass fapi. Replication Once (a receiver given) and Minutely/Hourly/Weekly are unchanged. QSnapshots.jsx shows the
+  reply's message in the error banner and keeps the form.
+* **Deploy note:** fapi runs in the leader's `flask` container (`docker restart flask` loads it); the UI needs the
+  `quickstor-ui` build of docker_setup.sh plus the `uibuilt_<mark>` marker after a bundle deploy.
+* **Verified live (2 VirtualBox nodes, round b660i15-local):** all 7 steps of test 660 pass through the page (headless Chrome):
+  create q061s1, f3/-f1 + q061s2, rollback q061s2, rollback q061s1 (q061s2 destroyed), q061s1 again refused with "Snapshot name
+  q061s1 already exists on this volume (q061s1.<epoch>); choose another name" and no new snapshot (UI, snapshotsinfo, zfs, no
+  Snap1026), delete q061s1 (Snap1025), cancel in the rollback dialog (no request). Regression: a different name (q061s3) is
+  accepted; the API refuses the duplicate also without owner and with the pool alias; SnapshotCreateOnce called directly logs
+  Snap1047 and makes nothing; Minutely snapshots are created, listed and deleted; Minutely/Weekly periods create and delete.
+  Seen, not changed (test 661): on a non-leader owner SnapshotCreateHourly/Weekly take the receiver (`$7`, "NoReceiver") as the
+  period stamp, so an Hourly and a Weekly period of one volume get the same id and the Hourly one is lost from the list/crontab.
