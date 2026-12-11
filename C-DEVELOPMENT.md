@@ -4317,3 +4317,26 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   Hourly and Weekly removed cron lines and keys on both nodes and kept the snapshot. Regression: Minutely every 1 keep 2 got an
   epoch id, snapshots only on the owner, keep 2 pruned the oldest, delete removed the owner's local copy too; Once and the
   QSD5.328 duplicate-name refusal still work. A volume owned by the leader was not tried (no pool on the leader).
+
+## 120. Snapshot schedules accepted every=0, keep=0, every=-1, keep=abc (clamped to 1 and scheduled) - `QSD5.330` (2026-12-11) `C`
+
+* **Found by:** QC test 663 (QX-064) step 6 (id 6311), QSD5.329: four Minutely creates with every=0, keep=0, every=-1 and
+  keep=abc were all accepted, each wrote a cron line, a leader `Snapperiod` key and `Snap1036`; the keep=abc one fired
+  (validator verdict REAL_APP_BUG). The sheet's pass criterion: refused, no cron line.
+* **Cause:** the fapi guard only checked that every/keep (sminute, stime) were present (`SNAPSEL_REQUIRED`); `NUMERIC_KEYS` has no
+  schedule keys and volumesnapshotscreate queued the values as given. SnapshotCreateMinutely/Hourly clamp every/keep below 1 to 1
+  with bash arithmetic (a word such as `abc` evaluates to 0, so 1); Hourly never checked sminute, Weekly clamps keep and passes
+  stime and the day (every) raw into the crontab line.
+* **Fix:** `snapshot_schedule_refusal()` in fapi.py, called first in volumesnapshotscreate (after the guard's missing-parameter
+  checks, so those answers are unchanged): Minutely/Hourly every and keep must be whole numbers >= 1 (no sign, no leading zero),
+  Hourly sminute 0-59, Weekly stime `H:MM`/`HH:MM` 00:00-23:59, Weekly every a cron day of week (Sun..Sat or 0-7, `,`/`-` lists),
+  Weekly keep >= 1. Otherwise `{response: error, error: invalid, message: "invalid value in parameter: <key> (must be ...): nothing
+  scheduled"}` and nothing is queued. Once and other snapsel values are not touched (Daily still answers as before). The shell
+  clamps stay as a backstop. Extra keys (e.g. `name` on Minutely) are still accepted. The UI forms (QSnapshots/QSender) send
+  every/keep from number fields (min 1), sminute 0-59, stime as 24 h `HH:MM` and every = the day name, all accepted.
+* **Deploy note:** fapi.py only (the flask container's stat reloader restarts fapi.py on the file change); no UI change.
+* **Verified live (2 VirtualBox nodes, round b663i17-local):** all 7 steps of test 663 pass by API (missing name/every/keep/
+  sminute/stime/snapsel refused as before, Daily refused, missing volume/pool -> Snap1028, invalid name characters refused,
+  the four invalid Minutely values refused with no cron line/key/Snap1036 and the script never ran, a valid Minutely with an
+  extra `name` accepted). Regression: Once + duplicate refusal, Hourly (sminute 17 and 0) and Weekly (Sun 02:30, Sat 23:50)
+  create/list/delete on the non-leader owner, Minutely every 1 keep 2 pruning; invalid Hourly/Weekly values refused.
