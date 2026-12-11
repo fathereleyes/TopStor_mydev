@@ -4292,3 +4292,28 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   Snap1047 and makes nothing; Minutely snapshots are created, listed and deleted; Minutely/Weekly periods create and delete.
   Seen, not changed (test 661): on a non-leader owner SnapshotCreateHourly/Weekly take the receiver (`$7`, "NoReceiver") as the
   period stamp, so an Hourly and a Weekly period of one volume get the same id and the Hourly one is lost from the list/crontab.
+
+## 119. Hourly schedule on a non-leader owner was never listed and could not be deleted; period ids collided; the leader had no Weekly/Minutely cron line - `QSD5.329` (2026-12-11) `C`
+
+* **Found by:** QC test 661 (QX-062) step 1 (id 6295), QSD5.328: a UI Hourly schedule (minute 17, every 1 h, keep 3) on a volume
+  of node1 (owner, not the leader) logged `Snap1039` but never appeared in the periods list (UI or snapshotsinfo), and
+  `perioddelete` answered "missing parameter" (validator verdict REAL_APP_BUG).
+* **Cause:** SnapshotCreateHourly wrote `Snapperiod/Hourly/...` to `$etcd`, which is the owner's own etcd when the owner is not the
+  leader; the list (allphysicalinfo.getsnapperiods) and etctocron read the leader etcd. On a non-leader owner
+  SnapshotCreateHourly/Weekly/Minutely also took `$7` as the period id: the receiver (`NoReceiver`) for Hourly/Weekly, the user for
+  Minutely, so the periods of one volume shared one id. Found while running the test: Weekly/Minutely put the sync request as
+  `request/$leader`, which marks the leader as done, so a leader that is not the owner never rebuilt its crontab (step 3 wants
+  one line per schedule on both nodes); SnapShotPeriodDelete marks the owner as done, so the owner's local etcd copy of a deleted
+  period (from an earlier synckeys) stayed. The Weekly time picker (CustomTimePicker.jsx) sits inside the snapshot form and its
+  buttons had no type, so each hour/minute/AM-PM/OK click was a form submit.
+* **Fix:** SnapshotCreateHourly writes the key to `$leaderip`; Hourly/Weekly/Minutely use `stamp=date +%s` on every owner (what
+  the leader path always did); Weekly/Minutely put `request/$myhost` (as Hourly). SnapShotPeriodDelete also deletes the
+  `Snapperiod`/`call` keys of the period from `$etcd` when that is not the leader etcd. CustomTimePicker buttons are
+  `type="button"` (also used by QSender). On a leader owner every change is a no-op (`$etcd`=`$leaderip`, `$myhost`=`$leader`).
+* **Deploy note:** shell scripts only (no flask restart); the UI needs the `quickstor-ui` build plus the `uibuilt_<mark>` marker.
+* **Verified live (2 VirtualBox nodes, round b661i16-local):** all 6 steps of test 661 pass through the page (headless Chrome):
+  Hourly listed with id `<epoch>`, Weekly (7 days offered, Sun 02:30 AM, keep 2, one request only) listed with another id, one
+  cron line per schedule on owner and leader, keys on the leader etcd, the Hourly fired at minute 17 on the owner, UI delete of
+  Hourly and Weekly removed cron lines and keys on both nodes and kept the snapshot. Regression: Minutely every 1 keep 2 got an
+  epoch id, snapshots only on the owner, keep 2 pruned the oldest, delete removed the owner's local copy too; Once and the
+  QSD5.328 duplicate-name refusal still work. A volume owned by the leader was not tried (no pool on the leader).
