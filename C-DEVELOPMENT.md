@@ -4483,6 +4483,11 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   fapi `hosts/config` refuses an invalid `ntp` with `{response: error, message: 'NTP server refused: ...'}` and logs the new
   `HostManual1fa9` (error); `Hostconfig.config()` refuses the same way for any other caller (no put, no sync key). `_1`
   (= not set) stays allowed so the factory value can be restored through the API.
+* **Second cause found in the local run (step 1):** with the UI fixed the leader went to EET but the member stayed +03.
+  HostManualconfigTZ read `tz/<leader>` from the member's LOCAL etcd (`etcdget.py $myip`), which still held the old zone
+  when the sync request ran, so the member set the old zone again. It now reads the leader's etcd (`$leaderip`, as
+  HostManualconfigNTP/GW/DNS do) and falls back to the local copy only when the leader cannot be read. The path was never
+  used before because the UI never sent a zone change.
 * **Deploy note:** UI build (quickstor-ui `npm run build`, uibuilt marker) on every node; fapi imports Hostconfig, so fapi
   must be restarted to load the server-side check. The NTP value `_1` can still only be sent through the API (the UI sends
   values longer than 3 characters).

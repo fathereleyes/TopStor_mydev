@@ -8,8 +8,12 @@ myhost=`echo $@ | awk '{print $3}'`
 myip=`echo $@ | awk '{print $4}'`
 dev='enp0s8'
 txtres='/TopStordata/'`basename $0`'.txt'
-echo ./etcdget.py $myip tz/$leader
-fulltz=`./etcdget.py $myip tz/$leader` 
+# QSD5.334 (test 672 step 1): read the new zone from the LEADER's etcd (as HostManualconfigNTP/GW/DNS do). The member's
+# local etcd still held the old tz/<leader> when the sync request ran, so the member set the old zone again and only the
+# leader changed. The local copy is used only when the leader cannot be read.
+echo ./etcdget.py $leaderip tz/$leader
+fulltz=`./etcdget.py $leaderip tz/$leader`
+echo $fulltz | grep -q '%' || fulltz=`./etcdget.py $myip tz/$leader`
 echo fulltz = $fulltz
 tz=`echo $fulltz | awk -F'%' '{print $1}' `
 echo tz=$tz
