@@ -4368,3 +4368,32 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Seen, not changed:** in the first ~15 s after a login the API still answers as accepted and only the owner refuses (the
   refusal is in the log, not in the UI banner); for ~15 s after a logout the API still refuses (stale key). The `Snap1048` text
   drops the client address because logmsg treats `@` as a field separator.
+
+## 122. A node alias equal to another node's alias was accepted and stored (two nodes under one name) - `QSD5.332` (2026-12-18) `C`
+
+* **Found by:** QC test 670 (QX-071) step 5 (id 6345), QSD5.331: on `#/nodes` zfs2 (dhcp869828) was given `master1`, the alias of
+  node1 (dhcp260671). `hosts/config` answered 200, the toast said `HostManual1su5` (success), both cards read `master1` and the
+  leader etcd held `alias/dhcp260671 = alias/dhcp869828 = master1` (validator verdict REAL_APP_BUG). The sheet wants "refused or
+  warned".
+* **Cause:** fapi.py `hostconfig()` checks `ipaddr` and `cluster` for uniqueness but not `alias`; Hostconfig.py put
+  `alias/<name>` without looking at the other hosts (it read `ActivePartner` and never used it); RunningNodes.jsx `handleSubmit`
+  sent any alias longer than 3 characters and ignored the reply. The page picks a node by `name === sel || alias === sel`, so two
+  nodes with one alias could make it act on the wrong node.
+* **Fix:** fapi.py `alias_owner(alias, name)` returns the other host whose `alias/*` value equals the new alias (case-insensitive,
+  blanks are already removed by the request parser; the default `_1` and the host's own key are ignored). `hostconfig()` then
+  answers `{response: error, error: 'duplicate alias', message: "Name refused: <alias> is already the name of node <host>; choose
+  another name"}` and logs the new `HostManual1fa5` (error) before anything is changed. Hostconfig.py refuses the same way
+  (`HostManual1fa5`, no put, no sync key) for any other caller. RunningNodes.jsx refuses the duplicate before sending (aliases from
+  `hosts/allinfo` `all`) and shows the message, or a refusal message of the API reply, in a new error banner above Update Node
+  (`#runningnodes-error`; cleared by the next good update or another selection). An empty alias (clearing), the 40-character
+  alias, the `_` mask no-op, the blank removal and the `;`/`$` refusal are unchanged.
+* **Deploy note:** fapi.py (`docker restart flask` on the leader), Hostconfig.py (imported by fapi.py) and msgsglobal.txt; the UI
+  needs the `quickstor-ui` build plus the `uibuilt_<mark>` marker after a bundle deploy.
+* **Verified live (2 VirtualBox nodes, round b670i19-local):** all 7 steps of test 670 pass. Step 5: the page refuses `master1`
+  for zfs2 with the banner and sends no request; the API refuses `master1`, `MASTER1` and ` master1` (`HostManual1fa5`), and
+  `Hostconfig.config()` called directly refuses `Master1`; etcd keeps one `master1`. Regression: step 3 (q071n2), step 4 (40
+  characters, `_`, blank, `;`/`$`) and step 6 (form clear sends nothing, API `alias=` empties the key, restore by typing) as
+  before; step 7 (stop of the leader/pool owner, take-over, return) with the aliases intact, and the refusal still answers on
+  the new leader. Restoring the default `_1` by API is accepted.
+* **Seen, not changed:** the Running Nodes form chip keeps the alias of the moment the node was selected. An alias equal to
+  another node's host name (not its alias) is not checked.
