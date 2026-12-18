@@ -531,6 +531,7 @@ else
 fi
 
 echo nameserver 10.11.12.7 >  /root/gitrepo/resolv.conf
+echo nameserver 10.11.12.7 > /root/gitrepo/flaskresolv.conf
 echo starting etcd 
 docker run -itd --rm --name etcd --hostname etcd -v /etc/localtime:/etc/localtime:ro -v /root/gitrepo/resolv.conf:/etc/resolv.conf -p $etcd:2379:2379 -v /TopStor/:/TopStor -v /root/etcddata:/default.etcd --net intdns-net moataznegm/quickstor:etcd
 
@@ -825,7 +826,9 @@ then
 	[ -s /root/topstorwebetc/TopStor.crt ] || cp -p /TopStor/topstorwebetc/TopStor.crt /TopStor/topstorwebetc/TopStor.key /root/topstorwebetc/
 	echo running httpd
 	docker run --rm --name httpd --hostname shttpd --net intdns-net -v /etc/localtime:/etc/localtime:ro -v /root/gitrepo/resolv.conf:/etc/resolv.conf -p $myclusterip:19999:19999 -p $myclusterip:81:81 -p 443:443 -v $shttpdf:/usr/local/apache2/conf/httpd.conf -v /root/topstorwebetc:/usr/local/apache2/topstorwebetc -v /topstorweb:/usr/local/apache2/htdocs/ -itd moataznegm/quickstor:git
-	docker run -itd --rm --name flask --hostname apisrv -v /etc/localtime:/etc/localtime:ro -v /pace/:/pace -v /pacedata/:/pacedata/ -v /root/gitrepo/resolv.conf:/etc/resolv.conf --net intdns-net -p $myclusterip:5001:5001 -v /TopStor/:/TopStor -v /TopStordata/:/TopStordata moataznegm/quickstor:flask3
+	docker run -itd --rm --name flask --hostname apisrv -v /etc/localtime:/etc/localtime:ro -v /pace/:/pace -v /pacedata/:/pacedata/ -v /root/gitrepo/flaskresolv.conf:/etc/resolv.conf --net intdns-net -p $myclusterip:5001:5001 -v /TopStor/:/TopStor -v /TopStordata/:/TopStordata moataznegm/quickstor:flask3
+	# QSD5.335 (test 673): the API container gets the cluster DNS first (its own resolver file, internal names pinned)
+	/TopStor/flaskdns.sh $myclusterip $myhost >/dev/null 2>&1 </dev/null &
 	/TopStor/promserver.sh $myclusterip
 fi
 mydns=`/TopStor/etcdget.py $myclusterip dnsname/$myhost`

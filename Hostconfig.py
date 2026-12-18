@@ -150,15 +150,26 @@ def config(leader, leaderip, myhost, *bargs):
   oldargsearch = str(get(leaderip, 'dnssearch/'+myhost)[0])
   if arglist['dnsname'] == "":
    arglist['dnsname'] = oldargname
+  # QSD5.335 (test 673): a search list may be separated by spaces or commas; it is stored space separated
+  arglist['dnssearch'] = ' '.join(str(arglist.get('dnssearch', '')).replace(',', ' ').split())
   if arglist['dnssearch'] == "":
    arglist['dnssearch'] = oldargsearch
-  logmsg.sendlog('HostManual1st13','info',arglist['user'],oldargname, oldargsearch, arglist['dnsname'],arglist['dnssearch'])
+  # '_1' = not set (the factory value): no search domain without a DNS server
+  if arglist['dnsname'] == '_1':
+   arglist['dnssearch'] = '_1'
+  logmsg.sendlog('HostManual1st13','info',arglist['user'],oldargname, oldargsearch.replace(' ',','), arglist['dnsname'],arglist['dnssearch'].replace(' ',','))
   leader = get(leaderip, 'leader')[0]
   put(leaderip, 'dnsname/'+leader,arglist['dnsname'])
   put(leaderip, 'dnssearch/'+leader,arglist['dnssearch'])
+  if arglist['dnsname'] == '_1':
+   # unset: every node's key on the leader's etcd at once (each node also writes its own keys when it runs the sync)
+   for hkey in get(leaderip, 'dnsname', '--prefix'):
+    if isinstance(hkey, tuple) and str(hkey[0]).startswith('dnsname/'):
+     put(leaderip, hkey[0], '_1')
+     put(leaderip, 'dnssearch/'+str(hkey[0]).split('/', 1)[1], '_1')
   dels(leaderip, 'sync', 'dns_')
-  put(leaderip, 'sync/dns/HostManualconfigDNS'+'_'+arglist['dnsname']+'_'+arglist['dnssearch']+'/request','dns_'+stampi)
-  logmsg.sendlog('HostManual1su13','info',arglist['user'],oldargname, oldargsearch, arglist['dnsname'],arglist['dnssearch'])
+  put(leaderip, 'sync/dns/HostManualconfigDNS'+'_'+arglist['dnsname']+'_'+arglist['dnssearch'].replace(' ',',')+'/request','dns_'+stampi)
+  logmsg.sendlog('HostManual1su13','info',arglist['user'],oldargname, oldargsearch.replace(' ',','), arglist['dnsname'],arglist['dnssearch'].replace(' ',','))
   queuethis('Hostconfig_dns','finish',arglist['user'])
  
 ########### changing gateway  ###############

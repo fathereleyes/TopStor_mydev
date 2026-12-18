@@ -36,6 +36,7 @@ myclusterip=$leaderip
 pkill iscsiwatch
 pkill topstorrecvreply
 echo nameserver 10.11.12.7 >  /root/gitrepo/resolv.conf
+echo nameserver 10.11.12.7 > /root/gitrepo/flaskresolv.conf
 rm -rf /TopStordata/etcd.sh
 cp /TopStor/discovery.sh /TopStordata/etcd.sh
 sed -i 's/SLEEP/sleep 10/g' /TopStordata/etcd.sh
@@ -88,7 +89,9 @@ sed -i "s/MYCLUSTERH/$leaderip/g" $shttpdf
 sed -i "s/MYCLUSTER/$leaderip/g" $shttpdf
 echo running httpd fowrarder as I am not primary
 docker run --rm --name httpd --hostname shttpd --net ${DOCKER_NET:-bridge0} -v /etc/localtime:/etc/localtime:ro -v /root/gitrepo/resolv.conf:/etc/resolv.conf -p $myclusterip:19999:19999 -p $myclusterip:80:80 -p $myclusterip:443:443 -v $shttpdf:/usr/local/apache2/conf/httpd.conf -v /root/topstorwebetc:/usr/local/apache2/topstorwebetc -v /topstorweb:/usr/local/apache2/htdocs/ -itd moataznegm/quickstor:git
-docker run -itd --rm --name flask --hostname apisrv -v /etc/localtime:/etc/localtime:ro -v /pace/:/pace -v /pacedata/:/pacedata/ -v /root/gitrepo/resolv.conf:/etc/resolv.conf --net ${DOCKER_NET:-bridge0} -p $myclusterip:5001:5001 -v /TopStor/:/TopStor -v /TopStordata/:/TopStordata moataznegm/quickstor:flask3
+docker run -itd --rm --name flask --hostname apisrv -v /etc/localtime:/etc/localtime:ro -v /pace/:/pace -v /pacedata/:/pacedata/ -v /root/gitrepo/flaskresolv.conf:/etc/resolv.conf --net ${DOCKER_NET:-bridge0} -p $myclusterip:5001:5001 -v /TopStor/:/TopStor -v /TopStordata/:/TopStordata moataznegm/quickstor:flask3
+# QSD5.335 (test 673): the API container gets the cluster DNS first (its own resolver file, internal names pinned)
+/TopStor/flaskdns.sh $leaderip `hostname -s` >/dev/null 2>&1 </dev/null &
 # The API: the looper normally runs already (docker_setup.sh starts it on every node); start it here when it does not, so
 # the take over itself guarantees fapi.py.  fapilooper.sh refuses a second copy.
 pgrep -f /pace/fapilooper.sh >/dev/null || { setsid nohup /pace/fapilooper.sh >/dev/null 2>&1 </dev/null & }
