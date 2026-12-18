@@ -4414,8 +4414,9 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   user is pending or the record changed during the add; it then applies the newer record locally (UnixChangePass). checksyncs.py
   marks a `passwd` request done only when the node's user carries the cluster record (`passwdapplied()`: the comment field
   UnixChangePass writes, 'TopStor'/'AdminStor' + usershash, compared for equality only); otherwise it stays pending and is
-  retried on the next pass, so isinsync stays no until the password is really on the node. A request for a user that no longer
-  exists in `usersinfo` (deleted), or with no record, counts as done. `insync()` is unchanged.
+  retried on the next pass, so isinsync stays no until the password is really on the node. A request whose record is gone (user
+  deleted) counts as done; one for a user not made on the node yet (its add still queued; `usersinfo` is written only at the end
+  of the add) waits up to 1800 s after the request (`PASSWD_WAITUSER`), then is given up. `insync()` is unchanged.
 * **Deploy note:** Hostconfig.py is imported by fapi.py (`docker restart flask` on the leader); UnixAddUser and pace
   checksyncs.py are read at each run. No UI change.
 * **Seen, not changed:** the user sync request key `sync/user/UnixAddUser_<leaderip>_<user>_<pool>_<groups>_<password>_...`
