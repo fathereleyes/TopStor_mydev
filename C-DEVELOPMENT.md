@@ -4340,3 +4340,31 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   the four invalid Minutely values refused with no cron line/key/Snap1036 and the script never ran, a valid Minutely with an
   extra `name` accepted). Regression: Once + duplicate refusal, Hourly (sminute 17 and 0) and Weekly (Sun 02:30, Sat 23:50)
   create/list/delete on the non-leader owner, Minutely every 1 keep 2 pruning; invalid Hourly/Weekly values refused.
+
+## 121. Rolling back an iSCSI LUN swapped its data under a logged-in initiator without any error - `QSD5.331` (2026-12-18) `C`
+
+* **Found by:** QC test 665 (QX-066) step 6 (id 6322), QSD5.330: with one client iSCSI session reading the LUN continuously,
+  `snaprollback` was accepted (`Snap1040`, `Snap1042`) and the reader's data changed from B to A in the middle of the session
+  with all READ(10) GOOD, no sense, no unit attention and the session kept (validator verdict REAL_APP_BUG). The sheet allows
+  only "refused with a message (dataset busy)" or "done with the reader's I/O failing".
+* **Cause:** volumesnapshotrol queued SnapShotRollback without any check, and `zfs rollback` of a zvol never fails on Linux (the
+  zvol is suspended, rolled back and resumed, ~0.5 s stall). LIO keeps serving the same backstore, so the initiator is never told.
+* **Fix:** fapi.py `iscsi_sessions(owner, volume)` reads `connections/<owner>/<volume>` (pace/activeusers.py, every ~15 s;
+  the cluster's own `:t1` disk targets are left out there, the node addresses here) and volumesnapshotrol refuses with
+  `{response: error, error: busy, sessions, message: "Rollback refused: dataset busy (iSCSI session active): initiator
+  <iqn>@<ip> is logged in to volume <vol>; log the initiator out first"}` plus the new `Snap1048` before anything is queued.
+  SnapShotRollback checks LIO again on the owner (`activeusers.iscsiconns` for this host and volume, so a session younger than
+  the 15 s key refresh is caught too) and logs `Snap1048`, exit 1, before `zfs rollback`. QSnapshots.jsx handleRollback shows
+  the reply's message in the error banner. NFS/CIFS volumes have no LUN and roll back as before; after the initiator logs out
+  (and the key is refreshed, up to ~15 s) the LUN rolls back as before.
+* **Deploy note:** fapi.py (`docker restart flask` on the leader), SnapShotRollback and msgsglobal.txt (no restart); the UI needs
+  the `quickstor-ui` build plus the `uibuilt_<mark>` marker after a bundle deploy.
+* **Verified live (2 VirtualBox nodes, round b665i18-local):** all 6 steps of test 665 pass. Step 6: continuous client reader
+  (18406 READ(10), all GOOD, all B), API rollback refused busy + `Snap1048`, the Snapshots page shows the message in its error
+  banner, SnapShotRollback called directly on the owner refused (rc 1), data stayed B; after the logout the rollback succeeded
+  (`Snap1042`, data A, client READ(10) GOOD). An open-iscsi kernel session was refused too: 4 s after login by the owner-side
+  check (the API accepted, `Snap1048`, no `zfs rollback`), later by the API. Regression: rollback with no session (step 4) and an
+  NFS volume rolled back with an NFS client mounted (`Snap1042`, the later file gone).
+* **Seen, not changed:** in the first ~15 s after a login the API still answers as accepted and only the owner refuses (the
+  refusal is in the log, not in the UI banner); for ~15 s after a logout the API still refuses (stale key). The `Snap1048` text
+  drops the client address because logmsg treats `@` as a field separator.
