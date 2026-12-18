@@ -34,6 +34,10 @@ fi
 echo $tz, $tzone
 echo timedatectl set-timezone $tzone
 timedatectl set-timezone $tzone
+# QSD5.334 (test 672 step 1): the zone now in force, for logmsg.py. The flask container (the API, which writes most log
+# rows) bind-mounts the OLD /etc/localtime and its python keeps the zone it started with, so new log rows kept the old
+# local time; logmsg.py stamps rows in the zone named here (/TopStordata is mounted in the containers).
+readlink /etc/localtime | sed 's,.*zoneinfo/,,' > /TopStordata/timezone
 echo $leader | grep $myhost
 if [ $? -ne 0 ];
 then

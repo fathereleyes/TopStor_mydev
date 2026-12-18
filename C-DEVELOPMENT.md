@@ -4488,6 +4488,15 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   when the sync request ran, so the member set the old zone again. It now reads the leader's etcd (`$leaderip`, as
   HostManualconfigNTP/GW/DNS do) and falls back to the local copy only when the leader cannot be read. The path was never
   used before because the UI never sent a zone change.
+* **Third cause (step 1, "new log rows carry the new local time"):** with both nodes on EET the new rows (e.g. a login
+  `Lognsu0`) still had the old +03 time. Most rows are written by fapi inside the `flask` container, which bind-mounts
+  `/etc/localtime` at container start (timedatectl replaces the symlink, the container keeps the old file) and whose
+  python keeps the zone it started with. Fix: HostManualconfigTZ writes the zone now in force
+  (`readlink /etc/localtime`) to `/TopStordata/timezone`; `logmsg.localnow()` stamps rows in that zone (zoneinfo),
+  else local time as before. The flask container's own `date` is not changed (restarting it would log every UI user
+  out: the sessions live in fapi's memory). The file is written only by HostManualconfigTZ: a zone changed by hand
+  with timedatectl is not seen by it (change it through Running Nodes, or delete the file). Processes that import
+  logmsg (fapi) load it at their next start.
 * **Deploy note:** UI build (quickstor-ui `npm run build`, uibuilt marker) on every node; fapi imports Hostconfig, so fapi
   must be restarted to load the server-side check. The NTP value `_1` can still only be sent through the API (the UI sends
   values longer than 3 characters).
