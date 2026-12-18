@@ -4397,3 +4397,27 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   the new leader. Restoring the default `_1` by API is accepted.
 * **Seen, not changed:** the Running Nodes form chip keeps the alias of the moment the node was selected. An alias equal to
   another node's host name (not its alias) is not checked.
+
+## 123. Password changes made in a burst were silently lost while the Sync sign showed green - `QSD5.333` (2026-12-18) `C`
+
+* **Found by:** QC test 671 (QX-072) step 3 (id 6350), QSD5.332: after a burst of 15 user adds, 5 group adds and 3 password
+  changes, isinsync went back to yes but q072u2 kept its initial password on node1 (the leader) and q072u3 kept it on node2 and in
+  the cluster record `usershash/q072u3`; no `sync/*passwd*` key was left (validator verdict REAL_APP_BUG).
+* **Cause:** (1) Hostconfig.py deleted every pending password request (`dels(leaderip,'sync','passwd_')`, every user) before it
+  filed a new one, so a second change within seconds removed the first before the leader's sync looper applied it. (2) A
+  user/changepass made while the user's add was still queued or running wrote the new `usershash/<user>`; UnixAddUser then wrote
+  its initial hash over it, and the other node copied that. (3) pace checksyncs.py `syncrequest` marked a `passwd` request done
+  even when UnixChangePass failed (user not made on the node yet) or applied an outdated record, and `insync()` only counts
+  pending keys, so the sign turned green.
+* **Fix:** Hostconfig.py deletes only the older requests of the SAME user (`sync/passwd/UnixChangePass_<user>_`). UnixAddUser
+  (on the leader) reads `usershash/<user>` before the add and does not write its initial hash when a password request of that
+  user is pending or the record changed during the add; it then applies the newer record locally (UnixChangePass). checksyncs.py
+  marks a `passwd` request done only when the node's user carries the cluster record (`passwdapplied()`: the comment field
+  UnixChangePass writes, 'TopStor'/'AdminStor' + usershash, compared for equality only); otherwise it stays pending and is
+  retried on the next pass, so isinsync stays no until the password is really on the node. A request for a user that no longer
+  exists in `usersinfo` (deleted), or with no record, counts as done. `insync()` is unchanged.
+* **Deploy note:** Hostconfig.py is imported by fapi.py (`docker restart flask` on the leader); UnixAddUser and pace
+  checksyncs.py are read at each run. No UI change.
+* **Seen, not changed:** the user sync request key `sync/user/UnixAddUser_<leaderip>_<user>_<pool>_<groups>_<password>_...`
+  carries the initial password in clear text (the member runs UnixAddUser with the key's arguments); changing it needs a new
+  argument format on both sides, so it is left for a separate fix. No new key carries a password.

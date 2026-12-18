@@ -92,7 +92,9 @@ def config(leader, leaderip, myhost, *bargs):
    cmdlinep=['/TopStor/encthis.sh',arglist['username'],arglist['password']]
    encthis=subprocess.run(cmdlinep,stdout=subprocess.PIPE).stdout.decode('utf-8').split('_result')[1]
    put(leaderip, 'usershash/'+arglist['username'], encthis)
-   dels(leaderip, 'sync', 'passwd_')
+   # only an older request of the SAME user: dels(.., 'sync', 'passwd_') removed the pending change of every user, so a
+   # second change within seconds lost the first before the nodes applied it (test 671 step 3)
+   dels(leaderip, 'sync/passwd/UnixChangePass_'+arglist['username']+'_', 'passwd_')
    put(leaderip, 'sync/passwd/UnixChangePass_'+arglist['username']+'_'+arglist['user']+'/request','passwd_'+stampi)
    #put(leaderip, 'sync/passwd/UnixChangePass_'+arglist['username']+'_'+arglist['user']+'/request/'+myhost,'passwd_'+stampi)
 #   broadcast('UserPassChange','/TopStor/pump.sh','UnixChangePass',arglist['password'],arglist['username'],arglist['user'])

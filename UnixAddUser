@@ -88,6 +88,9 @@ then
 		fi
 	fi
 
+ # the cluster's password record before this add (compared, never printed): a user/changepass made while the add is queued or
+ # running writes a NEWER usershash, which the add must not overwrite with its initial password (test 671 step 3)
+ prehash=`/TopStor/etcdget.py $etcd usershash/$username 2>/dev/null`
  echo $pullsync | grep pull
  if [ $? -ne 0 ]
  then
@@ -186,7 +189,28 @@ then
   userhash=$pas
   
   /TopStor/etcdput.py $etcd 'usersinfo/'$username $userid':'$usergd':/'$homePool'/'$username'/'$size'/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no/no'
-  /TopStor/etcdput.py $etcd 'usershash/'$username $userhash
+  newerpass=0
+  echo $leader | grep -q $myhost
+  if [ $? -eq 0 ]
+  then
+	curhash=`/TopStor/etcdget.py $etcd usershash/$username 2>/dev/null`
+	pendpass=`/TopStor/etcdget.py $etcd sync/passwd/UnixChangePass_${username}_ --prefix 2>/dev/null | grep passwd_`
+	if [ -n "$pendpass" ]
+	then
+		newerpass=1
+	elif [ "$curhash" != "$prehash" ] && [ ${#curhash} -gt 3 ] && [ "$curhash" != "_1" ] && [ "$curhash" != "-1" ]
+	then
+		newerpass=1
+	fi
+  fi
+  if [ $newerpass -eq 0 ]
+  then
+	/TopStor/etcdput.py $etcd 'usershash/'$username $userhash
+  else
+	# keep the newer password and apply it here (the add reset it to the initial one); its sync request carries it to the others
+	echo UnixAddUser: "$username" got a newer password while it was added, keeping it
+	/TopStor/UnixChangePass $username $userreq
+  fi
   #/TopStor/broadcast.py UserAdd /TopStor/pump.sh UnixAddUser_sync -d$myhost $username $userhash $userid $usergd $userhome
   echo $etcd 2222222222222222222222222222222222222222222222222222222222222222 
    /TopStor/UnixChangeUser $leaderip $username $usergroups $userreq create $pullsync
