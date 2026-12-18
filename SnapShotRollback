@@ -11,6 +11,19 @@ privilege="SnapShots";
 contrun=`./privthis.sh $privilege $userreq`;
 if [[ $contrun == 'true' ]]
 then
+ # QSD5.331 (test 665 step 6): zfs rollback of a zvol swaps the blocks under a logged-in initiator without any error or unit
+ # attention. Refuse it while a remote initiator is logged in to the LIO target of this volume (pace/activeusers.py
+ # iscsiconns: the cluster's own :t1 disk targets are left out). Volumes without a LUN (NFS, CIFS) give no session.
+ myhost=`docker exec etcdclient /TopStor/etcdgetlocal.py clusternode 2>/dev/null`
+ [ -z "$myhost" ] && myhost=`hostname`
+ busy=`python3 -c 'import sys; sys.path.insert(0, "/pace"); from activeusers import iscsiconns; print(" ".join(sorted(set(i+"@"+a for v, i, a in iscsiconns(sys.argv[1], [(sys.argv[2], "")])))))' "$myhost" "$vol" 2>/dev/null`
+ if [ -n "$busy" ];
+ then
+  echo refused: dataset busy, iSCSI session active on $pDG/$vol: $busy
+  docker exec etcdclient /TopStor/logmsg.py Snap1048 error $userreq $vol/$snaprol `echo $busy | awk '{print $1}'`
+  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` stop $userreq
+  exit 1
+ fi
  docker exec etcdclient /TopStor/logmsg.py Snap1040 info $userreq $vol/$snaprol
 /sbin/zfs rollback -r  $pDG/$vol@$snaprol  
 if [ $? -ne  0  ]; then

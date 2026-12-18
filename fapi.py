@@ -2752,6 +2752,24 @@ def hostevacuate(data):
  Evacuate.do(leaderip, myhost, data['name'], data['user']) 
  return data
 
+def iscsi_sessions(owner, volume):
+ # QSD5.331 (test 665 step 6): the remote initiators logged in to the LIO target of an iSCSI volume, from the key
+ # connections/<owner>/<volume> that pace/activeusers.py keeps on the owner (the cluster's own :t1 disk targets are left out
+ # there); the cluster nodes' own addresses are left out here too. Returns ['<initiator>@<client ip>', ...].
+ nodeips = [str(h.get('ipaddress', '')) for h in allinfo.get('hosts', {}).values() if isinstance(h, dict)]
+ found = []
+ for key, val in [x for x in get('connections/'+str(owner)+'/'+str(volume), '--prefix') if isinstance(x, tuple)]:
+  if key != 'connections/'+str(owner)+'/'+str(volume):
+   continue
+  try:
+   entries = json.loads(val)
+  except Exception:
+   continue
+  for e in entries if isinstance(entries, list) else []:
+   if isinstance(e, dict) and e.get('proto') == 'iSCSI' and str(e.get('device', '')) not in nodeips:
+    found.append(str(e.get('user', ''))+'@'+str(e.get('device', '')))
+ return found
+
 @app.route('/api/v1/volumes/snapshots/snaprollback', methods=['GET','POST'])
 @login_required
 @audit_command
@@ -2764,6 +2782,15 @@ def volumesnapshotrol(data):
  pool = allinfo['snapshots'][data['name']]['pool']
  data['owner'] = allinfo['snapshots'][data['name']]['host']
  ownerip = allinfo['hosts'][data['owner']]['ipaddress']
+ # QSD5.331 (test 665 step 6): zfs rollback of a zvol swaps the blocks under a logged-in initiator without any error or
+ # unit attention (silent corruption of the client's file system). Refuse it while a remote initiator is logged in;
+ # SnapShotRollback checks LIO again on the owner. NFS/CIFS volumes have no iSCSI entries, so they are not affected.
+ busy = iscsi_sessions(data['owner'], volume)
+ if busy:
+  logmsg.sendlog('Snap1048', 'error', data['user'], volume+'/'+data['name'], busy[0])
+  return {'response': 'error', 'error': 'busy', 'name': data['name'], 'sessions': busy,
+          'message': 'Rollback refused: dataset busy (iSCSI session active): initiator '+', '.join(busy)+' is logged in to volume '
+                     +volume+'; log the initiator out first'}
  cmndstring = "/TopStor/SnapShotRollback "+pool+" "+volume+" "+data['name']+" "+data['user']
  postchange(cmndstring,data['owner'])
 # z= cmndstring.split(' ')
