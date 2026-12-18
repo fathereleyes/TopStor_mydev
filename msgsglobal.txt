@@ -152,6 +152,7 @@ HostManual1003:2: : from :: Changed Device System name and IPs to name: ip: gate
 HostManual1004:1: : from :: Changing System : to new parameters
 HostManual1st5:1: : from :: Start changing system name from : to :
 HostManual1su5:2: : from :: Succss changing system name from : to :
+HostManual1fa5:2: : from :: Refused changing system name to : it is already the name of node :
 HostManual1st6:1: : from :: Start changing system IP address from : to :
 HostManual1su6:2: : from :: Success changing system IP address from : to : the system will reboot.
 HostManual1st7:1: : from :: Start changing cluster managment address from : to :

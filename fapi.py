@@ -2643,6 +2643,17 @@ def changepass(data):
 
 
 
+def alias_owner(alias, name):
+ # QSD5.332 (test 670 step 5): the other host whose alias/<host> equals alias (case-insensitive), else ''. '_1' = no alias.
+ want = str(alias).strip().lower()
+ if not want or want == '_1':
+  return ''
+ for key, val in [x for x in get('alias', '--prefix') if isinstance(x, tuple)]:
+  host = str(key).split('/', 1)[-1]
+  if str(key).startswith('alias/') and host != str(name) and str(val).strip().lower() == want:
+   return host
+ return ''
+
 @app.route('/api/v1/hosts/config', methods=['GET','POST'])
 @login_required
 @audit_command
@@ -2684,6 +2695,14 @@ def hostconfig(data):
         else:
             logmsg.sendlog('IPnamuqfa','error','system',loggedusers[data['token']]['user'])
         return data
+ # QSD5.332 (test 670 step 5): two nodes with the same alias are shown under one name and the UI picks a node by name or
+ # alias, so it could act on the wrong node. Refuse an alias another host already has (case-insensitive; '_1' = no alias).
+ if data.get('alias') and data.get('name'):
+    other = alias_owner(data['alias'], data['name'])
+    if other:
+        logmsg.sendlog('HostManual1fa5','error',data.get('user', data['response']),data['alias'],other)
+        return {'response': 'error', 'error': 'duplicate alias', 'name': data['name'], 'alias': data['alias'],
+                'message': 'Name refused: '+data['alias']+' is already the name of node '+other+'; choose another name'}
 
  datastr = ''
  for ele in data:

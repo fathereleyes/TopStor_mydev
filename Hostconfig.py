@@ -50,12 +50,19 @@ def config(leader, leaderip, myhost, *bargs):
   queuethis('Hostconfig_alias','running',arglist['user'])
   oldarg = str(get(leaderip, 'alias/'+arglist['name'])[0])
   logmsg.sendlog('HostManual1st5','info',arglist['user'],oldarg, arglist['alias'])
-  allhosts = get(leaderip, 'ActivePartner','--prefix')
-  put(leaderip, 'alias/'+arglist['name'],arglist['alias'])
-  dels(leaderip, 'sync', 'alias_')
-  put(leaderip, 'sync/alias/Add_'+arglist['name']+'_'+arglist['alias'].replace('_',':::').replace('/',':::')+'/request','alias_'+stampi)
-  put(leaderip, 'sync/alias/Add_'+arglist['name']+'_'+arglist['alias'].replace('_',':::').replace('/',':::')+'/request/'+myhost,'alias_'+stampi)
-  logmsg.sendlog('HostManual1su5','info',arglist['user'],oldarg, arglist['alias'])
+  # QSD5.332 (test 670 step 5): refuse an alias another host already has (case-insensitive; '_1' = no alias)
+  want = str(arglist['alias']).strip().lower()
+  other = [str(k).split('/',1)[-1] for k,v in [x for x in get(leaderip, 'alias','--prefix') if isinstance(x, tuple)]
+           if str(k).startswith('alias/') and str(k).split('/',1)[-1] != arglist['name'] and str(v).strip().lower() == want
+           and want not in ('', '_1')]
+  if other:
+   logmsg.sendlog('HostManual1fa5','error',arglist['user'],arglist['alias'],other[0])
+  else:
+   put(leaderip, 'alias/'+arglist['name'],arglist['alias'])
+   dels(leaderip, 'sync', 'alias_')
+   put(leaderip, 'sync/alias/Add_'+arglist['name']+'_'+arglist['alias'].replace('_',':::').replace('/',':::')+'/request','alias_'+stampi)
+   put(leaderip, 'sync/alias/Add_'+arglist['name']+'_'+arglist['alias'].replace('_',':::').replace('/',':::')+'/request/'+myhost,'alias_'+stampi)
+   logmsg.sendlog('HostManual1su5','info',arglist['user'],oldarg, arglist['alias'])
   queuethis('Hostconfig_alias','finish',arglist['user'])
 ######### changing cluster address ###############
  if 'cluster' in arglist:
