@@ -248,7 +248,8 @@ NOTIFS = [('info', 'Actsu1000', 'node1', 'system', 'Volumes info are synced.'),
           ('warning', 'Poolcap90', 'node3', 'system', 'Pool pdhcp1003 is above 90 percent of its real capacity, free space left 18.0G.'),
           ('info', 'Lognsu0', 'node1', 'admin', 'User admin logged in.')]
 # cluster state shown by the sign next to the bell: cycles every 5 minutes (minutes 0-2 in sync, 3 not in sync,
-# 4 single node: only the 'active' list of hosts/allinfo shrinks to one node).  Force one with the file
+# 4 single node: the other partners are stopped: they stay in 'active' (ActivePartners) but leave 'ready' and are listed in
+# 'lost', as on a real cluster with one node up; isinsync is then 'no').  Force one with the file
 # /TopStordata/mockphase containing: insync | notinsync | single   (no file = the cycle).
 def phase():
     try:
@@ -265,13 +266,22 @@ def phase():
 def notification():
     slot = int(time.time() // 7)
     imp, code, host, user, msg = NOTIFS[slot % len(NOTIFS)]
-    return {'isinsync': 'no' if phase() == 'notinsync' else 'yes', 'importance': imp, 'msgcode': code,
+    return {'isinsync': 'no' if phase() in ('notinsync', 'single') else 'yes', 'importance': imp, 'msgcode': code,
             'date': time.strftime('%m/%d/%Y'), 'time': time.strftime('%H:%M:%S', time.localtime(slot * 7)), 'host': host, 'type': imp, 'user': user,
             'msgbody': msg, 'requests': {}, 'response': 'Ok'}
 
 
 def activehosts():
-    return lst([('node1', HOSTS['node1'])] if phase() == 'single' else list(HOSTS.items()) + list(LOST.items()))
+    return lst(list(HOSTS.items()) + list(LOST.items()))
+
+
+def readyhosts():
+    return lst([('node1', HOSTS['node1'])] if phase() == 'single' else list(HOSTS.items()))
+
+
+def losthosts():
+    ready = [h['name'] for h in readyhosts()]
+    return lst([(h, ip) for h, ip in list(HOSTS.items()) + list(LOST.items()) if h not in ready])
 
 
 route('/api/v1/login', lambda: jsonify({'token': 'mocktoken' + str(NOW)}))
@@ -298,8 +308,8 @@ route('/api/v1/software/apply', lambda: jsonify({'versions': [{'id': 3, 'text': 
 route('/api/v1/software/update', lambda: jsonify({'data': 'sample: nothing is downloaded'}))
 route('/api/v1/software/localFileUpdate', lambda: jsonify({'data': 'success'}))
 route('/api/v1/hosts/allinfo', lambda: jsonify({'all': hostrows(), 'active': activehosts(),
-                                                'ready': lst(HOSTS.items()), 'possible': lst([('node8', '10.11.11.208')]),
-                                                'lost': lst(LOST.items())}))
+                                                'ready': readyhosts(), 'possible': lst([('node8', '10.11.11.208')]),
+                                                'lost': losthosts()}))
 route('/api/v1/hosts/syncnow', echo)
 route('/api/v1/hosts/discover', echo)
 route('/api/v1/hosts/config', echo)

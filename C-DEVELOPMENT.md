@@ -3474,7 +3474,7 @@ Front-end only (`topstorweb/src`, no API call changed). The node cards of *Runni
 ## 53. Sample-data notifications, sync sign, Everyone group, logs by alias, sync now — `QSD5.256` (2026-10-08)
 Front end (`topstorweb/src`) plus a small backend change (`fapi.py`, `UnixChangeUser`, `UnixChangeGroup`) and the mock (`mockfapi.py`, §51).
 - **Notification toasts** (bottom right): compact (one title line "alias · user", one message line, the message code in 9 px grey for engineers). The title is the node's **alias** (name when the alias is empty or `_1`); the alias map comes from `hosts/allinfo`. The severity is the `type` field of `info/notification` (info|warning|error). The mock now rotates samples of all three severities every 7 s poll.
-- **Sync sign** (next to the bell): one line, never wrapped. One ActivePartner (`hosts/allinfo` → `active`, re-read every 3rd poll) = blue led "Single node"; otherwise green "Cluster in Sync" or red "Nodes Not in Sync". The red sign is a **button: it calls `POST api/v1/hosts/syncnow`**, a new route that asks every ready node to run `/pace/checksyncs.py syncrequest <leaderip> <node> <nodeip>` now (the step each node's `syncrequestlooper` repeats). The 13 "Sync Now" page buttons (they only reloaded the page data) were removed. Mock: the state cycles every 5 minutes (min 0-2 in sync, 3 not in sync, 4 single node: only `active` shrinks); force it with the file `/TopStordata/mockphase` = `insync|notinsync|single`.
+- **Sync sign** (next to the bell): one line, never wrapped. One live partner (`hosts/allinfo`: `active` names that are in `ready` and not in `lost`, re-read every 3rd poll; since QSD5.333 / §124, before it was the `active` count only) = blue led "Single node", whatever isinsync is; otherwise green "Cluster in Sync" or red "Nodes Not in Sync". The red sign is a **button: it calls `POST api/v1/hosts/syncnow`**, a new route that asks every ready node to run `/pace/checksyncs.py syncrequest <leaderip> <node> <nodeip>` now (the step each node's `syncrequestlooper` repeats). The 13 "Sync Now" page buttons (they only reloaded the page data) were removed. Mock: the state cycles every 5 minutes (min 0-2 in sync, 3 not in sync, 4 single node: the other nodes leave `ready` and are listed in `lost`, `active` stays, isinsync no - §124); force it with the file `/TopStordata/mockphase` = `insync|notinsync|single`.
 - **Group Everyone**: every user is always a member, the front end neither shows nor edits it (Users and Groups pages filter it out of the lists and of each user's assignments; the volume share-group pickers still show it). Backend: `with_everyone()` in `fapi.py` adds it to the group string of `UnixAddUser` and `userchange` (a user created, changed or imported through `UnixAddUser` always gets it); `UnixChangeUser` adds it itself when the group exists (sync, bulk upload); `groupchange`, `groupdel` and `UnixAddgroup` on Everyone answer `error: everyonefixed`; `UnixChangeGroup Everyone change` is ignored (the creation call still runs).
 - **Logs** show the node **alias** (name when no alias), aliases refreshed at most every 30 s.
 
@@ -4422,3 +4422,22 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Seen, not changed:** the user sync request key `sync/user/UnixAddUser_<leaderip>_<user>_<pool>_<groups>_<password>_...`
   carries the initial password in clear text (the member runs UnixAddUser with the key's arguments); changing it needs a new
   argument format on both sides, so it is left for a separate fix. No new key carries a password.
+
+## 124. A stopped partner turned the Sync sign red "Nodes Not in Sync" instead of blue "Single node" - `QSD5.333` (2026-12-18) `C`
+
+* **Found by:** local run of QC test 671 (QX-072) step 6 (id 6353), QSD5.333: with one of two nodes stopped
+  (`cluster-stopnode.sh`) and the cluster settled, the sign stayed red "Nodes Not in Sync" with a Sync-now button that cannot
+  help (validator verdict REAL_APP_BUG). `hosts/allinfo` then gave active [both nodes], ready [the running one], lost [the
+  stopped one], isinsync no.
+* **Cause:** NotificationPoller.jsx (§53) counted `hosts/allinfo` → `active` (= etcd `ActivePartners/`). A stopped or lost
+  member stays an ActivePartner by design (only Evacuate / host remove delete it; isinsync and the return path need it), so the
+  count never fell to 1 and the "Single node" sign could only appear on a cluster built with one node. The mock's single phase
+  shrank `active` only, so the real stopped-node case was never shown.
+* **Fix:** topstorweb NotificationPoller.jsx counts LIVE partners: the `active` names that are in `ready` and not in `lost`
+  (names taken from `{name, ...}` rows or plain strings; a missing `ready` list is not used as a filter; one `active` entry is
+  always a single node). Live count 1 = blue "Single node" (class `single-node`, not clickable) whatever isinsync is; when the
+  node returns and is ready again the count is 2 and the sign goes back to green / red by isinsync. ActivePartners is not
+  changed. Navbar.jsx is unchanged (it reads the text only). mockfapi.py: the single phase keeps `active`, takes the other nodes
+  out of `ready`, lists them in `lost` and reports isinsync no, as a real cluster with one node up does.
+* **Deploy note:** UI only on the nodes (`npm run build` of quickstor-ui into /topstorweb/build_react, uibuilt marker);
+  mockfapi.py is used by the sample UI only. No backend change.
