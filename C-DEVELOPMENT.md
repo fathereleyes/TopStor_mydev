@@ -4500,3 +4500,40 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Deploy note:** UI build (quickstor-ui `npm run build`, uibuilt marker) on every node; fapi imports Hostconfig, so fapi
   must be restarted to load the server-side check. The NTP value `_1` can still only be sent through the API (the UI sends
   values longer than 3 characters).
+
+## 127. Cluster DNS never reached the API container, DNS could not be unset, and the search domain was never written - `QSD5.335` (2026-12-18) `C`
+
+* **Found by:** QC test 673 (QX-074) step 2 (id 6361), QSD5.334: after Running Nodes saved DNS 10.11.11.210 / search
+  `qc.local` (HostManual1su13), the leader's `flask` container kept `nameserver 10.11.12.7` and
+  `getent hosts dc1.qc.local` in flask failed (validator verdict REAL_APP_BUG). The tester also found that the restore
+  (`hosts/config dnsname=_1 dnssearch=_1`) left 10.11.11.210 everywhere and that no `search` line was ever written.
+* **Cause:** (1) HostManualconfigDNS wrote only the host's resolv.conf, dhclient.conf and nmcli; flask, etcd, httpd and
+  etcdclient share `/root/gitrepo/resolv.conf`, which every writer fills with `nameserver 10.11.12.7` (intdns, whose
+  upstream is docker's embedded DNS). §45 `resolve_dns.sh` puts the cluster DNS first for one lookup only. Writing the
+  cluster DNS first into the shared file would break the internal names: an AD DC answers `etcd` with "no record" and the
+  resolver does not ask the second server after such an answer (fapi uses `http://etcd:2379`). (2) `_1` (not set) fell
+  into the `-le 3` branch of HostManualconfigDNS, which did nothing; Hostconfig.py wrote `_1` only for the leader's key.
+  (3) `searchdnsn=$(echo $searchdnsn | wc -c)` (misspelled) was always 1, so the search branch never ran and the else
+  branch cleared nmcli dns-search and ran `sed -i` on `/root/resolv.conf` (wrong file).
+* **Fix:** flask gets its own resolver file `/root/gitrepo/flaskresolv.conf` (all flask `docker run` lines: docker_setup.sh,
+  docker_setup.container.sh, docker_primary.sh, bybyleader.sh; seeded with `nameserver 10.11.12.7` next to the shared
+  file). New `flaskdns.sh <etcdip> <host>` reads `dnsname/<host>`, `dnssearch/<host>`: when set it pins the internal names
+  (every container on flask's docker network, the names of `/root/gitrepo/dnshosts`) in a marked block of flask's
+  `/etc/hosts`, then writes `nameserver <dns>`, `nameserver 10.11.12.7`, `search <domains>`; when unset it writes
+  `nameserver 10.11.12.7` only and removes the block. Files are rewritten in place (`cat >`). It runs from
+  HostManualconfigDNS on the node that runs flask (the leader) and right after every flask start (so a new leader after
+  a fail-over or a leader change shows the same resolver order). A flask container started before QSD5.335 (mounting the
+  shared file) is started again once, with the same image/network/ports/mounts, the first time a DNS is set (this logs the
+  UI users out, like any fapi restart). HostManualconfigDNS (now bash): `_1` or a missing key = not set: the node's keys
+  become `_1` on its own and the leader's etcd (and any stale `dnsname/*`, `dnssearch/*` on its own etcd), the
+  nameserver/search lines it wrote leave `/etc/resolv.conf` (lines of others stay; `nmcli general reload dns-rc` lets
+  NetworkManager write its own file again), nmcli `ipv4.dns`/`ipv4.dns-search` of mynode/cmynode/mycluster are emptied,
+  the `supersede` lines leave dhclient.conf. When set: `nameserver <dns>` + `search <domains>` in resolv.conf, dhclient
+  supersede lines (others kept), nmcli dns + dns-search. Nothing is undone while the leader's etcd does not answer
+  (etcdget.py prints `_1` then too). Hostconfig.py: `_1` sets both keys of every node on the leader's etcd; a search list
+  may be separated by spaces or commas and is stored space separated (commas in the log row and the sync key).
+  topstorweb NetFields `ipError(..., {allowList})`: `#DNSsearch` takes RFC 1123 names separated by spaces or commas
+  (QSD5.334 had refused a list); the NTP and DNS server checks are unchanged.
+* **Deploy note:** HostManualconfigDNS and flaskdns.sh are read at each run; fapi imports Hostconfig (restart fapi). UI
+  build on every node. The running flask container moves to its own resolver file at the next DNS save (or the next flask
+  start). Unset is only possible through the API (`dnsname=_1`; the UI sends values longer than 3 characters).
