@@ -12,7 +12,7 @@ from copy import deepcopy
 from flask import request, jsonify, render_template, redirect, url_for, g, send_file
 import re, ipaddress, traceback
 import Hostsconfig
-from Hostconfig import config
+from Hostconfig import config, ntp_refusal
 from allphysicalinfo import getall, initallphy
 from uservalid import check_new_user_coded, logname
 from UnixChkUser import setlogin
@@ -2703,6 +2703,12 @@ def hostconfig(data):
         logmsg.sendlog('HostManual1fa5','error',data.get('user', data['response']),data['alias'],other)
         return {'response': 'error', 'error': 'duplicate alias', 'name': data['name'], 'alias': data['alias'],
                 'message': 'Name refused: '+data['alias']+' is already the name of node '+other+'; choose another name'}
+ # QSD5.334 (test 672 step 3): an NTP server that is not a valid IPv4 address or host name (e.g. 'ntp..bad') is refused
+ if 'ntp' in data and ntp_refusal(data['ntp']):
+    why = ntp_refusal(data['ntp'])
+    logmsg.sendlog('HostManual1fa9','error',data.get('user', data['response']),str(data['ntp']).replace(' ','_'))
+    return {'response': 'error', 'error': 'invalid ntp', 'name': data.get('name', ''), 'ntp': data['ntp'],
+            'message': 'NTP server refused: '+str(data['ntp'])+' is '+why+'; use an IPv4 address or a host name'}
 
  datastr = ''
  for ele in data:

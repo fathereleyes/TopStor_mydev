@@ -13,6 +13,23 @@ from sendhost import sendhost
 from UpdateNameSpace import updatenamespace
 import logmsg
 from time import time as stamp
+import re
+
+def ntp_refusal(value):
+ # QSD5.334 (test 672 step 3): the NTP server is written into chrony.conf of every node, so only a valid IPv4 address
+ # or an RFC 1123 host name is taken (labels 1-63 letters/digits/hyphens, no leading/trailing hyphen, no empty label,
+ # total <= 253). '_1' (= not set, the factory value) stays allowed. '' when fine, else the reason.
+ v = str(value).strip()
+ if v == '_1':
+  return ''
+ if re.fullmatch(r'[0-9.]+', v):
+  parts = v.split('.')
+  if len(parts) == 4 and all(re.fullmatch(r'\d{1,3}', p) and int(p) <= 255 for p in parts):
+   return ''
+  return 'not a valid IPv4 address'
+ if 0 < len(v) <= 253 and all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', l) for l in v.split('.')):
+  return ''
+ return 'not a valid host name'
 
 def config(leader, leaderip, myhost, *bargs):
  arglist = bargs[0]
@@ -112,7 +129,11 @@ def config(leader, leaderip, myhost, *bargs):
   logmsg.sendlog('HostManual1su10','info',arglist['user'], oldarg, argtz)
   queuethis('Hostconfig_tzone','finish',arglist['user'])
 ########### changing ntp server ###############
- if 'ntp' in arglist:
+ if 'ntp' in arglist and ntp_refusal(arglist['ntp']):
+  # QSD5.334 (test 672 step 3): nothing is written for an invalid NTP server (fapi refuses it before; any other caller here)
+  print('ntp server refused:', arglist['ntp'], ntp_refusal(arglist['ntp']))
+  logmsg.sendlog('HostManual1fa9','error',arglist['user'],str(arglist['ntp']).replace(' ','_'))
+ elif 'ntp' in arglist:
   queuethis('Hostconfig_ntp','running',arglist['user'])
   oldarg = str(get(leaderip, 'ntp/'+myhost)[0])
   logmsg.sendlog('HostManual1st9','info',arglist['user'],oldarg, arglist['ntp'])

@@ -161,6 +161,7 @@ HostManual1st8:1: : from :: Start changing cluster data address from : to :
 HostManual1su8:2: : from :: Success changing cluster data address from : to :
 HostManual1st9:2: : from :: Start changing cluster ntp server from : to :
 HostManual1su9:2: : from :: Success changing cluster ntp server from : to :
+HostManual1fa9:2: : from :: Refused changing cluster ntp server to : it is not a valid IPv4 address or host name
 HostManual1st10:2: : from :: Start changing cluster time zone server from : to :
 HostManual1su10:2: : from :: Success changing cluster time zone server from : to :
 HostManual1st11:2: : from :: Start changing cluster gateway  from : to :

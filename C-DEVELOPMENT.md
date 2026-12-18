@@ -4459,3 +4459,30 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Deploy note:** UnixAddUser, pace checksyncs.py and usersyncall.py are read at each run (no restart). Records written before
   the fix keep their uid; a user created before the fix whose prefix is another user's name may hold a wrong uid in `usersinfo`
   (re-add or fix the record by hand if a node misses it).
+
+## 126. Running Nodes: a new time zone was never sent, and an NTP name like "ntp..bad" was accepted - `QSD5.334` (2026-12-18) `C`
+
+* **Found by:** QC test 672 (QX-073) step 1 (id 6354), QSD5.333: on Running Nodes "(GMT+02:00) Cairo" was chosen in Time Zone
+  and Update Node pressed; no `hosts/config` request was sent (console "No changes detected; nothing sent."), no
+  `HostManual1st10`, both nodes stayed +03 (validator verdict REAL_APP_BUG). The validator also confirmed step 3 (id 6356):
+  "999.1.1.1" was refused in the NTP field but "ntp..bad" passed as a name, and the NTP "Name" field was not checked at all.
+* **Cause:** (1) RunningNodes.jsx: `#TZ` had no `value`/`onChange`; the only writer of `formData.tz` was a jQuery select2
+  `change` handler behind `if (!window.$) return`, and the React build loads no jQuery/select2 (QSD5.326 removed the dead
+  links). The port boxes (`#nmports`, `#cmports`, `#dports`) were filled by select2 only, so without jQuery they were empty
+  and could not be used. (2) NetFields.jsx `ipError(..., {allowHost})` skipped every check as soon as the value had a letter;
+  `ntpName` was missing from `hasNetError` and the submit check. (3) Hostconfig.py wrote any `ntp` value into etcd and the
+  sync request (it ends up in chrony.conf of every node).
+* **Fix:** topstorweb RunningNodes.jsx: `#TZ` is a controlled select (`value={formData.tz}`, `onChange` = handleChange);
+  Cairo sends `tz: 'Cairo%(GMT+02!00)_Cairo'`, the zone already set still sends nothing. The port boxes are controlled
+  multi-selects with options from the host's ports; the select2 rules are kept in React (a port shared by two data boxes
+  makes both hold the union, a removed port leaves the other data boxes, data and internet ports exclude each other; bond
+  labels derived from the state). All jQuery code is gone from the page; index.html comment corrected. NetFields.jsx: the
+  allowHost branch accepts an IPv4 address (digits and dots) or an RFC 1123 host name (labels 1-63 letters/digits/hyphens,
+  no leading/trailing hyphen, no empty label, total <= 253), else shows "Invalid name ..." and Update stays disabled; applied
+  to `#NTP`, `#NTPname` (now an IpInput), the DNS fields and the partner host field. TopStor: `Hostconfig.ntp_refusal()`;
+  fapi `hosts/config` refuses an invalid `ntp` with `{response: error, message: 'NTP server refused: ...'}` and logs the new
+  `HostManual1fa9` (error); `Hostconfig.config()` refuses the same way for any other caller (no put, no sync key). `_1`
+  (= not set) stays allowed so the factory value can be restored through the API.
+* **Deploy note:** UI build (quickstor-ui `npm run build`, uibuilt marker) on every node; fapi imports Hostconfig, so fapi
+  must be restarted to load the server-side check. The NTP value `_1` can still only be sent through the API (the UI sends
+  values longer than 3 characters).
