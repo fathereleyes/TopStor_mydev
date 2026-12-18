@@ -173,7 +173,9 @@ then
 # 	echo "$currentcifs" | while read y; do docker exec $y  sh /hostetc/smbuserfix.sh x $username $userpass;  done; 
 # fi
  docker exec intsmb /root/smbuser.sh $username $userpass
- userline=`cat /etc/passwd | grep $username`
+ # the line of THIS user only: 'grep $username' also matched q072u10-15 for q072u1, so under a burst usersinfo/q072u1 got the
+ # uid of q072u15 (added first) and the other node's useradd -u failed (uid in use; test 671 step 3)
+ userline=`grep "^${username}:" /etc/passwd`
  if [ $? -ne  0  ]; then
  	echo $pullsync | grep pull
  	if [ $? -ne 0 ]

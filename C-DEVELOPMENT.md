@@ -4441,3 +4441,21 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   out of `ready`, lists them in `lost` and reports isinsync no, as a real cluster with one node up does.
 * **Deploy note:** UI only on the nodes (`npm run build` of quickstor-ui into /topstorweb/build_react, uibuilt marker);
   mockfapi.py is used by the sample UI only. No backend change.
+
+## 125. A user added in a burst got another user's uid in its cluster record and was never made on the other node - `QSD5.333` (2026-12-18) `C`
+
+* **Found by:** local run 3 of QC test 671 (QX-072) step 3 (id 6350), QSD5.333: after the burst (q072u15 added and its password
+  changed first, then q072u1-14) node1 had 14 of 15 users; q072u1 was missing. `usersinfo/q072u1` held uid 1006 (the uid of
+  q072u15), the leader's real q072u1 had uid 1008; node1's `useradd -u 1006 q072u1` failed (exit 4, uid in use) and the add
+  request was marked done anyway.
+* **Cause:** (1) UnixAddUser read the new user's passwd line with `cat /etc/passwd | grep $username`, a substring match: for
+  q072u1 it also matched q072u10-15 and took the first line, so whichever of them was added earlier gave its uid/gid to
+  q072u1's cluster record. (2) usersyncall.py `oneusersync` read `usersinfo` with a substring filter and took the first hit.
+  (3) checksyncs.py marked a user `Add` request done whatever the add did, so the node stayed without the user.
+* **Fix:** UnixAddUser reads `grep "^<user>:" /etc/passwd`. `oneusersync` uses only the record whose key is exactly
+  `usersinfo/<user>`. checksyncs.py `syncrequest` keeps a user `Add` request pending (retried on the next pass, isinsync stays
+  no) while the user is not made on the node and its `usersinfo/<user>` still exists on the leader; a user deleted meanwhile
+  counts as done. The replication pull path (`pullsync`) is unchanged.
+* **Deploy note:** UnixAddUser, pace checksyncs.py and usersyncall.py are read at each run (no restart). Records written before
+  the fix keep their uid; a user created before the fix whose prefix is another user's name may hold a wrong uid in `usersinfo`
+  (re-add or fix the record by hand if a node misses it).
