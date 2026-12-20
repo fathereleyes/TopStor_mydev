@@ -75,7 +75,9 @@ do
 #		/TopStor/etcdput.py $leaderip sync/diskref/____/request diskref_$stamp
 #		/TopStor/etcdput.py $leaderip sync/diskref/____/request/$myhost diskref_$stamp
 	fi
-	targetnewn=`targetcli ls | wc -c`
+	# QSD5.337: 'targetcli ls' (0.4 s of CPU) ran here in every round only for this number, and nothing uses it since diskchange.sh is
+	# not started here any more
+	targetnewn=$targetn
 	if [ $targetnewn -ne $targetn ];
 	then
 		targetn=$targetnewn

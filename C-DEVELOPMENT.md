@@ -4596,5 +4596,11 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   that tells the OS disk, the disks and the LUNs apart (model, path and wwn are empty), so devices cannot be chosen there. Disk work
   that is not volume I/O (resilver, scrub, replication receive, the product's own reads) is therefore not in this chart; Disk Busy and
   Queue still show it (all disks and LUNs, without dm, optical, loop and zvol devices).
+* **CPU of the loops (step 5: CPU must be able to rise; the 2-vCPU nodes stood at 93-98 % at idle, and under load the page waited up to
+  two minutes for Prometheus):** `pace/etcdgetpy.py` reads over etcd's HTTP interface (`/v3/kv/range`) instead of starting `etcdctl`
+  (about 1000 starts a minute and node, 35 ms each); the result is built from the same bytes, and any other answer than a good one
+  falls back to `etcdctl` (for 60 s per address and process; connect limit 0.5 s). `heartbeat.py` has its own reader and is unchanged.
+  `caddtargetdisks.sh` no longer calls `targetcli ... create` for a backstore that exists and is enabled (0.4 s of CPU per disk and
+  round); `iscsiwatchdog.sh` no longer runs a `targetcli ls` whose result nothing used. No loop interval changed.
 * **Deploy note:** the loopers start the pace scripts anew every round, but `zfsping.py` and `iscsiwatchdog.sh` stay running
   (zfsping keeps the old `putzpool` until it is restarted or the node boots). UI build on every node.
