@@ -4601,6 +4601,10 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   (about 1000 starts a minute and node, 35 ms each); the result is built from the same bytes, and any other answer than a good one
   falls back to `etcdctl` (for 60 s per address and process; connect limit 0.5 s). `heartbeat.py` has its own reader and is unchanged.
   `caddtargetdisks.sh` no longer calls `targetcli ... create` for a backstore that exists and is enabled (0.4 s of CPU per disk and
-  round); `iscsiwatchdog.sh` no longer runs a `targetcli ls` whose result nothing used. No loop interval changed.
+  round); `iscsiwatchdog.sh` no longer runs a `targetcli ls` whose result nothing used. `caddtargetdisks.sh` also leaves out the
+  `targetcli` calls that could only fail: a backstore for a device that does not exist (the dm zero stubs, which `lsblk` lists by a
+  name without a /dev entry, were tried twice per round), a LUN for a backstore that does not exist, and the second, identical
+  `set global auto_add_mapped_luns=true`. Exporting the stubs is not attempted any more than before (it always failed). No loop
+  interval changed.
 * **Deploy note:** the loopers start the pace scripts anew every round, but `zfsping.py` and `iscsiwatchdog.sh` stay running
   (zfsping keeps the old `putzpool` until it is restarted or the node boots). UI build on every node.
