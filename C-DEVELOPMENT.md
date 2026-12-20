@@ -4608,3 +4608,43 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   interval changed.
 * **Deploy note:** the loopers start the pace scripts anew every round, but `zfsping.py` and `iscsiwatchdog.sh` stay running
   (zfsping keeps the old `putzpool` until it is restarted or the node boots). UI build on every node.
+
+## 130. Service Performance froze for minutes under a client write on a 2-vCPU leader (hosts/allinfo started 30 etcdctl per call, polled every 5 s and piled up) - `QSD5.338` (2026-12-21) `C`
+
+* **Found by:** QC test 675 (QX-076) steps 3-5 in the local run of QSD5.337: under a 36-46 MB/s NFS write the leader stood at 99-100 %
+  CPU, load 29, the page got no Prometheus answer for 50-200 s (step 3 value late, step 4 tile change after 179 s instead of 90 s,
+  step 5 load still 21.6 two minutes after the write). With the page open and no load the leader was at 99 % (93.7 % without it).
+* **Measured:** the page's Prometheus queries are cheap (all 19 together 0.13 s idle, 0.20 s under the write; Prometheus 0.4-1.4 % of the
+  node). The cost was the API: `hosts/allinfo` (`Hostsconfig.getall`, lost, possible) started about 30 `etcdctl` (2.0 s idle, 7.6 s
+  under the write) and the page asked for it every 5 s with `setInterval`, so the calls overlapped and grew; the flask container used
+  18.4 % of the node with the page open. Over HTTP/1.1 the browser runs at most 6 requests per host, so the waiting API calls and the 19
+  Prometheus requests of each round queued behind each other and the page stopped refreshing.
+* **Fix (TopStor):** `etcdrange.py` (new) reads one key or prefix over etcd's HTTP interface (`/v3/kv/range`) and returns the bytes
+  `etcdctl get` prints, so the callers parse it unchanged; on any other answer (error, time-out, paged answer) the caller starts
+  `etcdctl` as before, and that address uses `etcdctl` for 60 s. Used by `etcdgetlocalpy.py` (the API's reader), `etcdget.py` and
+  `etcdgetlocal.py`; with a filter argument the first, unused `etcdctl` call is left out (only the `--prefix` read counted). Same reader
+  as `pace/etcdgetpy.py` (entry 129). `pace/etcdget.py` (heartbeat's failover watch) is not touched. Live check on the leader: 1092 reads
+  per endpoint (`etcd` and the leader address; every top-level prefix, every 5th key, a filter, missing keys) gave the same bytes, the
+  same parsed result and the same printed output both ways. `hosts/allinfo` 2.0 -> 0.1 s idle, 7.6 -> 0.2-0.9 s under the write.
+* **Fix (topstorweb):** `QServicePerformance.jsx` sends 2 Prometheus requests per round instead of 19: all range series in one, all
+  instant values in the other (`promBatch.js`: each expression gets the label `q` with its key, joined with `or`, split again in the
+  page). Checked against the live Prometheus: 43 answers (1 h, 15 min and 7 d windows, all instant values) equal to the separate
+  queries. Each request has a 15 s time-out; a round without an answer keeps the values on the page (sample data only before the
+  first real answer); leaving the page or changing the window aborts the running round. The 5 s refresh stays when answers come in
+  time. Partners (5 s) and the volumes list (30 s) start the next request only after the previous answered (no `setInterval`), with
+  the same time-out and abort; the global pollers (`Navbar` logs 5 s, `NotificationPoller` 7 s) skip a tick while the previous call
+  has not answered. Prometheus, `prom.yml`, the scrape set and the 15 s scrape interval are unchanged (not the cost).
+* **Fix (pace):** `caddtargetdisks.sh` sets the targetcli preference `auto_add_mapped_luns` to true only right before the first create
+  of a round and back to false at its end (it only acts on creates); a round without a create starts no `targetcli` for it (two
+  starts of 0.4 s CPU less per round). LIO configuration unchanged over the run (same `targetcli ls`).
+* **Result on the leader (2 vCPU, % busy / load):** idle, page closed 93.7 / 6.5 -> 90.4 / 8.0; idle, page open 99.3 / 9.5 -> 94.8 / 7.8
+  (flask 18.4 -> 1.5 %); write, page closed 99.9 / 10.9 -> 100 / 12.3; write, page open: load 29 peak and 21.6 two minutes after ->
+  19.7 peak and 8.7 after 94 s. Test 675 local run: all 7 steps pass (20 MB/s on the chart after 37 s, Busiest Volume change after 32 s,
+  2 Prometheus requests per 5 s, none after leaving).
+* **Left as it is:** the loops still use about 55 % of the leader at idle (`docker exec etcdclient etcdgetlocal.py` about 70 times a
+  minute from `refreshdisown.sh`, `rebootmepls.sh` and `iscsiwatchdog.sh`, 10-12 % of the node; `getdomvolstatus.sh` per NFS/CIFS volume
+  and `putzpool` run; heartbeat's `nmap` and `etcdctl`). Reading the local etcd from the host needs its address: the host's `/etc/hosts`
+  entry `etcd` is not written by the product and the etcd container has no fixed address, so a host-side read could reach another
+  container; not done. No loop interval changed; heartbeat and the QSD5.336 spare guards are untouched.
+* **Deploy note:** the API (`fapi.py`, Flask reloader) reloads by itself when its modules change; the TopStor readers are loaded anew by
+  every script start. UI build on every node.
