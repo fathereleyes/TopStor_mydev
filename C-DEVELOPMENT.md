@@ -4537,3 +4537,34 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Deploy note:** HostManualconfigDNS and flaskdns.sh are read at each run; fapi imports Hostconfig (restart fapi). UI
   build on every node. The running flask container moves to its own resolver file at the next DNS save (or the next flask
   start). Unset is only possible through the API (`dnsname=_1`; the UI sends values longer than 3 characters).
+
+## 128. The spare selection replaced the last healthy leg of a mirror by a dm stub (pool lost its data copy, SUSPENDED); the config zip held a stopped node's old file - `QSD5.336` (2026-12-20) `C`
+
+* **Found by:** QC test 674 (QX-075) step 6 (id 6370), QSD5.335: node1 was stopped gracefully while node2 owned two mirrors with one
+  leg per node. 100 s later P1 was SUSPENDED; `hosts/getAllConfig` took 188 s and zipped two old files, one of the stopped node
+  (validator verdict REAL_APP_BUG).
+* **Cause (pace/selectspare.py `solvedegradedraid`):** the disk name came from the registry (older than the last action) and the vdev
+  guid was taken from a flat list of `zdb -C` lines (`faultdisk[eindex-1]`). A name that was no longer in the config gave the LAST
+  guid = the last leg. First run: the dead leg was replaced by a dm `zero` stub. Second run with the stale name: the healthy leg was
+  replaced by a second stub, "resilvered" at once and detached. Nothing checked the state of the leg, or that a real copy stays.
+  The same function also stubbed the leg of a node that had just returned. After the replace it wrote an etcd key named after the
+  first character of a dm name, and on a failed replace it deleted every etcd key that starts with that character (`d`: also
+  `dnsname/`, `dnssearch/`); both are gone. Any dm device that no pool listed was taken as stub (also an LVM volume).
+* **Fix (pace):** new `poollegs.py` reads the LIVE pool (`zpool status -P` and `-g`, the same line gives name, guid and state; the
+  config must be the same before and after). `solvedegradedraid` stubs a leg only when the leg is found by exactly one match, is
+  UNAVAIL/FAULTED/REMOVED, its slot holds no stub, the vdev keeps its data on real healthy legs, the pool does not resilver, and
+  the leg's node is known and not in `ready/`; this is read again right before the replace. Otherwise nothing is done and the reason
+  is logged once in `/root/sparedecisions.log`. The node of every leg is noted while the leg is there (`/root/leghosts.json`, by
+  guid). Only a dm device with a `zero` table is used as stub. The detach of a stripe/replacing leg goes through the same checks. A
+  replace asked by the optimiser is looked up in the live pool too; in a degraded vdev the new disk takes the place of the dead leg
+  or the stub, never of a healthy leg. zpool calls of these paths end after a time limit (a hung one is left behind, not waited for).
+  `putzpool.py`: a leg that the import lists under another by-id name (`scsi-1LIO-ORG_sdf-<host>:<uuid>`) is resolved to its disk
+  (it was reported without host and with size 0). Dry run: `cd /pace; python3 poollegs.py <pool> [ready host ...]`.
+* **Fix (TopStor):** `collectNodeConfig.py`: every download has a request id; the nodes answer under `getconfig/<id>/<node>`, so a late
+  answer is never taken for a new one; the old `config_*.txt` files are really removed (`rm config*` ran without a shell and did
+  nothing); the wait ends after 150 s at most; a ready node that does not answer is left out. fapi: the zip is built only from these
+  answers (the glob loop over `/TopStordata/config_*.txt` is gone), `hosts/getConfig` asks only the node it needs; no answer at all =
+  HTTP 504 with a message. `collectconfig.sh`: `zpool status`, `zpool import`, `zfs list` are bounded (15-30 s), with a note in the file.
+* **Behaviour to know:** a failed disk of a node that is up gets no stub; it is replaced directly by the next free disk. A zip that
+  lacks a ready node says nothing about it (recorded finding of the test).
+* **Deploy note:** the loopers start selectspare.py anew every round; fapi must be restarted.

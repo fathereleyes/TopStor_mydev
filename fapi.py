@@ -34,7 +34,7 @@ from secrets import token_hex
 from time import time as timestamp
 import logmsg
 from collectNodeConfig import getConfig, downloadConfig
-import zipfile
+import zipfile, io
 from time import sleep
 import socket
 import json
@@ -3418,6 +3418,10 @@ def offlineOrOnlineDisk(data):
 #    sendhost(ownerip, str(msg),'recvreply',myhost)
     return data
 
+def attachment(content, mimetype, name):
+    # sent from memory: the files in /TopStordata are shared by all requests
+    return flask.Response(content, mimetype=mimetype, headers={'Content-Disposition': 'attachment; filename='+name})
+
 @app.route('/api/v1/hosts/getConfig', methods=['GET','POST'])
 @login_required
 @audit_command
@@ -3426,37 +3430,27 @@ def getNodeConfigFile(data):
     if 'baduser' in data['response']:
       return {'response': 'baduser'}
     nodeName = data["nodeName"]
-    getConfig(leaderip, nodeName)
-    downloadConfig(leaderip, myhost)
-    file_path = "/TopStordata/config_" + nodeName + ".txt"
-    return send_file(file_path, mimetype='text/plain', as_attachment=True)
+    configs = downloadConfig(leaderip, myhost, getConfig(leaderip, myhost, only=nodeName))
+    if nodeName not in configs:
+        return jsonify({'response': 'error', 'message': 'no configuration received from node '+str(nodeName)}), 504
+    return attachment(configs[nodeName], 'text/plain', 'config_' + nodeName + '.txt')
 
 @app.route('/api/v1/hosts/getAllConfig', methods=['GET','POST'])
 @login_required
 @audit_command
 def getAllConfigFiles(data):
-    global leaderip, readyhosts
+    global leaderip, myhost
     if 'baduser' in data['response']:
       return {'response': 'baduser'}
-    hostsready()
-    configFiles = []
-    zipfilePath = "/TopStordata/All_Configs.zip"
-    getConfig(leaderip, myhost)
-    downloadConfig(leaderip, myhost)
-    for host in readyhosts:
-        nodeName = host["name"]
-        nodeip = host['ip']
-        filePath = "/TopStordata/config_" + nodeName + ".txt"
-        configFiles.append((filePath, 'config_'+nodeName + ".txt"))
-    import glob
-    for cf in glob.glob("/TopStordata/config_*.txt"):
-        name = os.path.basename(cf)
-        if (cf, name) not in configFiles:
-            configFiles.append((cf, name))
-    with zipfile.ZipFile(zipfilePath, "w") as zipF:
-        for file in configFiles:
-            zipF.write(file[0], file[1] ,compress_type = zipfile.ZIP_DEFLATED)
-    return send_file(zipfilePath, as_attachment=True)
+    # QSD5.336: only the files that the ready nodes sent for THIS request (a file of an earlier request or of a stopped node is never added)
+    configs = downloadConfig(leaderip, myhost, getConfig(leaderip, myhost))
+    if not configs:
+        return jsonify({'response': 'error', 'message': 'no configuration received from any node'}), 504
+    content = io.BytesIO()
+    with zipfile.ZipFile(content, "w", zipfile.ZIP_DEFLATED) as zipF:
+        for nodeName in configs:
+            zipF.writestr('config_' + nodeName + '.txt', configs[nodeName])
+    return attachment(content.getvalue(), 'application/zip', 'All_Configs.zip')
 
 @app.route('/api/v1/software/update', methods=['GET','POST'])
 @login_required

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import sys, subprocess, re, zlib, json, base64
+import sys, subprocess, re, zlib, json, base64, glob, os
 from etcdgetpy import etcdget as get 
 from etcdput import etcdput as put
 from etcddel import etcddel as dels 
@@ -9,9 +9,9 @@ from sendhost import sendhost
 
 readies = 0 
 
-def postchange(hostname, hostip):
+def postchange(hostname, hostip, request):
  global leaderip, myhost
- cmndstring = '/TopStor/collectconfig.py '+leaderip+' '+hostname
+ cmndstring = '/TopStor/collectconfig.py '+leaderip+' '+hostname+' '+request
  print('cmd is', cmndstring)
  z= cmndstring.split(' ')
  msg={'req': 'Pumpthis', 'reply':z}
@@ -47,54 +47,77 @@ def updateConfig(leaderip, nodeName):
     zipped = json_zip(content)
     put(leaderip, 'getconfig/'+nodeName, zipped)
 
-def getConfig(ldrip, mynode):
+# QSD5.336 (QC test 674 step 6): the whole download must end within 3 minutes, also when a ready node does not answer
+MAXWAIT = 150
+
+def oldrequests():
+    # answers that nobody fetched: of a request older than 10 minutes, or without a request id
+    for row in get(leaderip, 'getconfig/', '--prefix'):
+        key = str(row[0])
+        request = key.split('/')[1] if key.count('/') == 2 else ''
+        if key.startswith('getconfig/') and not (request.isdigit() and time() - int(request)/1000000 < 600):
+            dels(leaderip, key)
+
+def getConfig(ldrip, mynode, only='', maxwait=MAXWAIT):
+    """asks every ready node (or the node `only`) for its config, waits at most maxwait seconds; returns the id of this request"""
     global leaderip,readies, myhost
+    deadline = time() + maxwait
     leaderip = ldrip
     myhost = mynode
     with open('/root/collectconfig','w') as f:
         f.write(leaderip+' '+mynode)
-    stamp=str(time())
-    dels(leaderip,'getconfig','--prefix')
-    readies = get(leaderip,'ready/','--prefix')
+    request = str(int(time()*1000000))
+    oldrequests()
+    readies = [ x for x in get(leaderip,'ready/','--prefix') if str(x[0]).startswith('ready/') ]
+    asked = set()
     for ready in readies:
-     readyname = ready[0].split('/')[1]
-     readyip = ready[1]   
-     postchange(readyname, readyip)
-    counter = 0
-    while counter < 60:
-        counter += 1
-        sleep(3)
-        print('checking',counter)
-        
-        print('getetcd',get(leaderip,'getconfig','--prefix'))
-        if len(get(leaderip,'getconfig','--prefix')) == len(readies):
+        readyname = ready[0].split('/')[1]
+        readyip = ready[1]
+        if only and readyname != only:
+            continue
+        try:
+            postchange(readyname, readyip, request)
+            asked.add(readyname)
+        except Exception as e:
+            print(f"Error asking {readyname} for its config: {e}")
+    while time() < deadline:
+        answers = set(str(x[0]).split('/')[-1] for x in get(leaderip,'getconfig/'+request+'/','--prefix'))
+        if asked <= answers:
             print('all is done')
-            counter = 100
-    
-def downloadConfig(ldrip,mynode):
+            break
+        sleep(2)
+    return request
+
+def downloadConfig(ldrip, mynode, request):
+    """{node: text} of the configs that the ready nodes sent for this request, also written to /TopStordata/config_<node>.txt; the files
+    of earlier requests are removed. A node that did not answer (or left ready/ meanwhile) is left out, never served from an old file"""
     global leaderip, readies, myhost
     leaderip = ldrip
     myhost = mynode
-    cmdline = 'rm -rf /TopStordata/config*'.split()
-    content = subprocess.run(cmdline,stdout=subprocess.PIPE, text=True).stdout
-    readies = get(leaderip, 'ready/','--prefix')
+    for old in glob.glob('/TopStordata/config_*.txt'):
+        os.remove(old)
+    configs = dict()
+    readies = [ x for x in get(leaderip, 'ready/','--prefix') if str(x[0]).startswith('ready/') ]
     for ready in readies:
         noden = ready[0].split('/')[1]
-        nodeip = ready[1]
         try:
-            zipped = get(leaderip, 'getconfig/'+noden )[0]
+            zipped = get(leaderip, 'getconfig/'+request+'/'+noden )[0]
+            if zipped == '_1':
+                print(f"{noden} sent no config for this request")
+                continue
             unzipped = json_unzip(zipped)
             with open("/TopStordata/" + 'config_'+ noden + ".txt", "w") as file:
                 file.write(unzipped)
+            configs[noden] = unzipped
         except Exception as e:
             print(f"Error downloading config for {noden}: {e}")
-    return unzipped if 'unzipped' in dir() else ''
+    dels(leaderip, 'getconfig/'+request+'/', '--prefix')
+    return configs
 
 if __name__=='__main__':
     leaderip = sys.argv[1]
     myhost = sys.argv[2]
     with open('/root/collectconfig','w') as f:
         f.write(leaderip+' '+myhost)
-    getConfig(leaderip, myhost)
-    downloadConfig(leaderip, myhost)
+    downloadConfig(leaderip, myhost, getConfig(leaderip, myhost))
 
