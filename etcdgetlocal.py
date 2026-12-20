@@ -3,18 +3,22 @@ import subprocess,sys, os
 import json
 from time import sleep
 from checkleader import checkleader
+from etcdrange import etcdrange
 
 dev = 'enp0s8'
 os.environ['ETCDCTL_API']= '3'
 
 def etcdctl(key,prefix):
+ result = etcdrange('etcd', key, prefix)     # QSD5.338: HTTP read first, etcdctl only when it gives no answer
+ if result is not None:
+  return result
  cmdline=['etcdctl','--user=root:YN-Password_123','--endpoints=http://etcd:2379','get',key,prefix]
  cmdline=['etcdctl','--endpoints=http://etcd:2379','get',key,prefix]
  result=subprocess.run(cmdline,stdout=subprocess.PIPE)
  return result 
  
 def etcdget(key, prefix=''):
- result = etcdctl(key,prefix)
+ result = etcdctl(key,prefix) if prefix in ('','--prefix') else None     # with a filter only the --prefix read below counts
  z=[]
  try:
   if(prefix =='--prefix'):
