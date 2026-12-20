@@ -4568,3 +4568,32 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Behaviour to know:** a failed disk of a node that is up gets no stub; it is replaced directly by the next free disk. A zip that
   lacks a ready node says nothing about it (recorded finding of the test).
 * **Deploy note:** the loopers start selectspare.py anew every round; fapi must be restarted.
+
+## 129. The registry loops read every labelled disk with `zdb -l` all the time (30-42 MB/s at idle); `$import` shown as a broken pool; Throughput chart counted an I/O several times; shares of a pool that is gone came back - `QSD5.337` (2026-12-20) `C`
+
+* **Found by:** QC test 675 (QX-076) step 1 (id 6372), QSD5.336: idle `#/performance` showed Read 30-42 MB/s (validator verdict
+  REAL_APP_BUG), "Pool not healthy: $import is offline" and Storage Fabric 3 with two pools.
+* **Cause:** regression of QSD5.325 (entry 115): `putzpool.py` asks the ZFS label of every disk that is in no pool imported here, on
+  every run of every loop, with `blkid -p` and `zdb -l` (5.5 MB per disk and run). `zpool import` scans (all disks) also ran every
+  round, for ever when a known pool is gone for good. `$import` is the temporary kstat entry of such a scan. The chart summed
+  `node_disk_*` over all devices: LUN + disk behind it, every mirror leg, dm and the OS disk. `getvols.sh` listed `/pdhcp*`, also
+  the directory a lost pool left on the root disk, so VolumeCheck.py wrote its shares back into etcd.
+* **Fix (pace):** `zfslabels.readlabel(disk, quick=True)` (only `putzpool.py` uses it) reads the first 128 KB of the device with one
+  O_DIRECT read and parses label 0 itself; it is used only when the label's own SHA-256 is right and name, guids, state and txg are
+  there. Anything else (no label, damaged label 0, cache device) goes through blkid and zdb as before. Nothing is cached, so there is
+  nothing stale: a label written or a pool destroyed is seen by the next run. The rules of entry 115 (known, importable, destroyed,
+  former leg) are unchanged; the check right before `zpool replace/attach -f` in `selectspare.py` still runs blkid + zdb.
+  `zfslabels.ScanGate`: the scans of `zpooltoimport.py` (leader) and of the spare hold run once a minute instead of every round, only
+  after 600 s in which nothing changed (SCSI disks and their state, known but not imported pools, boot) and no scan found anything.
+  Any change = scan in the same round. With three or more ready nodes `zpooltoimport.py` scans every round as before (the scan takes
+  part in the choice of the next host there). The import itself (`poolnxt/`) is not touched. State: `/root/importscan.*.state`.
+* **Fix (TopStor):** `getvols.sh` (physical flavour) lists only pools whose root dataset is mounted (`/proc/mounts`). Its only caller,
+  `VolumeCheck.py`, adds and repairs what is listed and never deletes what is not, so a pool that is not imported for a while keeps
+  its shares. The container branch is unchanged. An old key of a pool that is gone is not removed by this, it just does not return.
+* **Fix (topstorweb, QServicePerformance):** pool names starting with `$` are left out (banner, Storage Fabric). Throughput (chart and
+  node table) is the I/O on the volumes (`node_zfs_zpool_dataset_*`), every I/O once; the unit says so. node_exporter gives no label
+  that tells the OS disk, the disks and the LUNs apart (model, path and wwn are empty), so devices cannot be chosen there. Disk work
+  that is not volume I/O (resilver, scrub, replication receive, the product's own reads) is therefore not in this chart; Disk Busy and
+  Queue still show it (all disks and LUNs, without dm, optical, loop and zvol devices).
+* **Deploy note:** the loopers start the pace scripts anew every round, but `zfsping.py` and `iscsiwatchdog.sh` stay running
+  (zfsping keeps the old `putzpool` until it is restarted or the node boots). UI build on every node.
