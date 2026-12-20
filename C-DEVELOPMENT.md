@@ -4584,8 +4584,9 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   nothing stale: a label written or a pool destroyed is seen by the next run. The rules of entry 115 (known, importable, destroyed,
   former leg) are unchanged; the check right before `zpool replace/attach -f` in `selectspare.py` still runs blkid + zdb.
   `zfslabels.ScanGate`: the scans of `zpooltoimport.py` (leader) and of the spare hold run once a minute instead of every round, only
-  after 600 s in which nothing changed (SCSI disks and their state, known but not imported pools, boot) and no scan found anything.
-  Any change = scan in the same round. With three or more ready nodes `zpooltoimport.py` scans every round as before (the scan takes
+  after 600 s in which nothing changed (SCSI disks and their state, known but not imported pools and their ids, ready nodes, boot)
+  and no scan found a pool that may be taken. Any change = scan in the same round. A pool that has held the spares for its whole 600 s
+  is not scanned for by the spare hold any more (the result could not change the decision). With three or more ready nodes `zpooltoimport.py` scans every round as before (the scan takes
   part in the choice of the next host there). The import itself (`poolnxt/`) is not touched. State: `/root/importscan.*.state`.
 * **Fix (TopStor):** `getvols.sh` (physical flavour) lists only pools whose root dataset is mounted (`/proc/mounts`). Its only caller,
   `VolumeCheck.py`, adds and repairs what is listed and never deletes what is not, so a pool that is not imported for a while keeps
