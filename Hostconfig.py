@@ -74,6 +74,14 @@ def config(leader, leaderip, myhost, *bargs):
            and want not in ('', '_1')]
   if other:
    logmsg.sendlog('HostManual1fa5','error',arglist['user'],arglist['alias'],other[0])
+  elif want in ('', '_1', '-1', 'none'):
+   # QSD5.341 (test 678 step 2): '_1' (etcd's "not found") or empty = clear the alias: the key goes (the readers then show the
+   # host name), never the text '_1'; the members drop their copy (checksyncs etcdonly Del)
+   dels(leaderip, 'alias/'+arglist['name'], "'alias/"+arglist['name']+"'")
+   dels(leaderip, 'sync', 'alias_')
+   put(leaderip, 'sync/alias/Del_alias::'+arglist['name']+'_'+arglist['name']+'/request','alias_'+stampi)
+   put(leaderip, 'sync/alias/Del_alias::'+arglist['name']+'_'+arglist['name']+'/request/'+myhost,'alias_'+stampi)
+   logmsg.sendlog('HostManual1su5','info',arglist['user'],oldarg, arglist['name'])
   else:
    put(leaderip, 'alias/'+arglist['name'],arglist['alias'])
    dels(leaderip, 'sync', 'alias_')

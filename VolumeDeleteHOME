@@ -91,6 +91,11 @@ then
  if [ -n "$homeinfo" ] && [ "$homeinfo" != "_1" ] && [ "$homepool" = "$pDG" ]; then
   homeinfo=`echo "$homeinfo" | awk -F'/' '{OFS="/"; $2="NoHome"; print}'`
   /pace/etcdput.py $leaderip usersinfo/$homeuser "$homeinfo"
+  # QSD5.341 (test 678 step 2): the user record changed on the leader only; the members copy it on a priv request
+  # (checksyncs synckeys usersinfo/<user>), as Priv.py files it, so they do not keep the old home until a restart
+  privstamp=`date +%s%N`
+  /pace/etcdput.py $leaderip sync/priv/$homeuser/request priv_${homeuser}_${privstamp}
+  /pace/etcdput.py $leaderip sync/priv/$homeuser/request/$leader priv_${homeuser}_${privstamp}
  fi
  docker exec etcdclient /TopStor/logmsg.py NFS1002 info $userreq $pDG/$volname
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` stop $userreq

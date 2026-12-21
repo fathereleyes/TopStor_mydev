@@ -73,6 +73,7 @@ then
    if [ $? -ne 0 ];
    then
     usersall=`/pace/etcdget.py $etcd usersigroup/$cgrp`
+    case "$usersall" in ''|_1|-1|_1/*) continue ;; esac     # QSD5.341: no (or a broken) record: nothing to rewrite
     cusers=`echo $usersall | awk -F'/' '{print $3}'`
     cusersleft=`echo $usersall | cut -d/ -f1-2`
     cusersright=`echo $usersall | cut -d/ -f4-`
@@ -117,6 +118,9 @@ then
     if [ $? -ne 0 ];
     then
      usersall=`/pace/etcdget.py $etcd usersigroup/$l`
+     # QSD5.341 (test 678 step 2): a group with no usersigroup record (Everyone is a system group without one) answers _1;
+     # splicing that built '_1/,<user>/_1' with the user in the wrong field: no record, nothing to add the user to
+     case "$usersall" in ''|_1|-1|_1/*) echo no record for group $l, skipped; continue ;; esac
      cusers=`echo $usersall | awk -F'/' '{print $3}'`
      cusersleft=`echo $usersall | cut -d/ -f1-2`
      cusersright=`echo $usersall | cut -d/ -f4-`
@@ -143,6 +147,7 @@ then
 ######### or else username=NoUser.. Remove all users form this usergroups
  else
   allusers=`/pace/etcdget.py $etcd usersigroup/$usergroups`
+  case "$allusers" in ''|_1|-1|_1/*) allusers='' ;; esac     # QSD5.341: no record: nothing to write back
   usersall=`echo $allusers | awk -F'/' '{print $3}'`','
   usersl=` echo ${usersall} | sed 's/,/ /g' | wc -w`
   while [ $usersl -gt 0 ]; 
@@ -162,7 +167,7 @@ then
    newusers='NoUser'
    newop=$cusersleft'/'$newusers'/'$cusersright
    groupres=`echo ${newop}`
-   /pace/etcdput.py $etcd usersigroup/$usergroups  $groupres 
+   [ -n "$allusers" ] && /pace/etcdput.py $etcd usersigroup/$usergroups  $groupres 
  fi
  #/TopStor/broadcast.py UserChange /TopStor/pump.sh UnixChangeUser_sync -d$myhost $@ 
  echo 'NoUser' | grep $username

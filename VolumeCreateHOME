@@ -150,6 +150,11 @@ then
   # Replace /NoHome/ with the actual pool /$DG/ and update quota
   updated_userinfo=$(echo "$current_userinfo" | sed "s|/NoHome/|/$DG/|g" | awk -F'/' -v quota="$quota" '{OFS="/"; $4=quota; print}')
   ETCDCTL_API=3 /pace/etcdput.py $leaderip usersinfo/$shortname "$updated_userinfo"
+  # QSD5.341 (test 678 step 2): the user record changed on the leader only; the members copy it on a priv request
+  # (checksyncs synckeys usersinfo/<user>), as Priv.py files it, so they do not keep the old home until a restart
+  privstamp=`date +%s%N`
+  /pace/etcdput.py $leaderip sync/priv/$shortname/request priv_${shortname}_${privstamp}
+  /pace/etcdput.py $leaderip sync/priv/$shortname/request/$leader priv_${shortname}_${privstamp}
  fi
 
  /TopStor/cifs.py $leader $leaderip $myhost $myhostip $etcd $DG $name $ipaddr $ipsubnet HOMEE 

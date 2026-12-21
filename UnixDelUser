@@ -70,11 +70,11 @@ then
    cgrpsl=${#cgrps}
    cgrp=`echo $l | sed "s/('usersigroup\///g" | awk -F"'" '{print $1}' `  
    usersall=`/pace/etcdget.py $etcd usersigroup/$cgrp`
-   cusers='/'`echo $usersall | awk -F'/' '{print $3}'`'/'
-   cusersleft=`echo $usersall | cut -d/ -f1-2`
-   cusersright=`echo $usersall | cut -d/ -f4-`
-   newusers=`echo ${cusers} | sed "s/,$username,/,/g" | sed "s/\/$username,/\//g" | sed "s/,$username\//\//g" | sed "s/\/$username\//\/no\//g"`
-   newop=${cusersleft}${newusers}$cusersright
+   # QSD5.341 (test 678 step 2): the users are field 3 (comma list); drop exactly this name from it and keep every other field
+   # (the sed chain missed a name standing elsewhere and left 'no' for an emptied list). A missing or broken record ('_1',
+   # '_1/...' built from etcd's not-found answer) is not rewritten: checksyncs' sentinelclean removes it.
+   case "$usersall" in ''|_1|-1|_1/*) continue ;; esac
+   newop=`echo "$usersall" | awk -F'/' -v u="$username" 'BEGIN{OFS="/"} {n=split($3,a,","); s=""; for(i=1;i<=n;i++) if(a[i]!=u && a[i]!="") s=(s=="" ? a[i] : s","a[i]); if(s=="") s="NoUser"; $3=s; print}'`
    echo newop $newop
    /pace/etcdput.py $etcd usersigroup/$cgrp $newop 
   done

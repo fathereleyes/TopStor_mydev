@@ -2624,6 +2624,10 @@ def userhomechange(data):
    parts[3] = reply['quota']
    try:
     put(leaderip, 'usersinfo/'+name, '/'.join(parts))
+    # QSD5.341 (test 678 step 2): the members copy the changed record on a priv request (checksyncs synckeys usersinfo/<user>)
+    privstamp = 'priv_'+name+'_'+str(time.time_ns())
+    put(leaderip, 'sync/priv/'+name+'/request', privstamp)
+    put(leaderip, 'sync/priv/'+name+'/request/'+str(get('leader')[0]), privstamp)
    except Exception as e:
     print('userhomechange usersinfo update failed:', e)
  return out
