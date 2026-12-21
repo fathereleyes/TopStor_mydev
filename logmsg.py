@@ -29,31 +29,42 @@ def localnow():
  return datetime.datetime.now()
 
 def sendlog(*args):
+ # QSD5.340 (test 677 QX-078 step 2): the cluster log must survive a leader change, so every node keeps every row in its own
+ # /TopStordata/TopStorglobal.log.  The leader gets the row by msg2 (as before); every other node, the originating member
+ # included, gets it from the log/ key through the sync/log request (checksyncs.py -> synclogs.sh -> logmsg2.sh).  So the
+ # LEADER is marked as done, not the originator: the originator marked itself and never wrote its own row (it only reached
+ # the leader's file).  The msg2 copies to the known/ nodes are gone: known/ is empty once a node was lost (heartbeat.py
+ # deletes it, only a fresh join adds it), so they never arrived, and the sync path is now the one way to the members.
+ # A failed send (rabbit down, sendhost.py has no try) no longer stops the row: the log/ key and the request are written
+ # first, and the leader is then not marked, so it takes the row through the sync path as well.
  global leaderip, myhost
  z=[]
- knowns=[]
  now=localnow()
  dt=now.strftime("%m/%d/%Y")
  tm=now.strftime("%H:%M:%S")
  z=['/TopStor/logmsg2.sh', dt, tm, myhost ]
  for arg in args:
   z.append(arg)
- knowninfo=get(leaderip, 'known','--prefix')
- for k in knowninfo:
-  knowns.append(k[1])
  msg={'req': 'msg2', 'reply':z}
- put(leaderip, 'notification',' '.join(z))
- sendhost(leaderip, str(msg),'recvreply',myhost)
- for k in knowninfo:
-  sendhost(k[1], str(msg),'recvreply',myhost)
-  knowns.append(k[1])
-
  stamp=datetime.datetime.now().strftime("%s%f")
  logid=f"{myhost}_{stamp}"
-
- put(leaderip, f"sync/log/{logid}/request", f"log_{stamp}")
- put(leaderip, f"sync/log/{logid}/request/{myhost}", f"log_{stamp}")
+ leader = myhost
+ try:
+  ldr = str(get(leaderip, 'leader')[0]).strip()
+  if ldr and ldr not in ('_1', '-1', 'None') and ' ' not in ldr:
+   leader = ldr
+ except Exception:
+  pass
  put(leaderip, f"log/{logid}", " ".join(z))
+ put(leaderip, 'notification',' '.join(z))
+ sent = 1
+ try:
+  sendhost(leaderip, str(msg),'recvreply',myhost)
+ except Exception:
+  sent = 0
+ put(leaderip, f"sync/log/{logid}/request", f"log_{stamp}")
+ if sent:
+  put(leaderip, f"sync/log/{logid}/request/{leader}", f"log_{stamp}")
 
 if __name__=='__main__':
  initlog(getlocal('leaderip')[0], getlocal('clusternode')[0])

@@ -40,4 +40,14 @@ if ! echo "$code" | grep -q "@@@"; then
     exit 1
 fi
 
-echo $dt $tm $fromhost $msgtype $msguser $code $dtn >> $glog
+# QSD5.340 (test 677): a row now reaches a node's file by more than one way (msg2 on the leader, the log/ sync on the members,
+# the merge of a returning node or a new leader, logmerge.py): one row per date+time+host+type+user+code, under one lock.
+row=`echo $dt $tm $fromhost $msgtype $msguser $code`
+if command -v flock >/dev/null 2>&1 && [ -d /TopStordata ] && [ -w /TopStordata ]; then
+    exec 9>>/TopStordata/.TopStorglobal.lock
+    flock -w 10 9
+fi
+if [ -f "$glog" ] && cut -d' ' -f1-6 "$glog" | grep -qxF -- "$row"; then
+    exit 0
+fi
+echo $row $dtn >> $glog

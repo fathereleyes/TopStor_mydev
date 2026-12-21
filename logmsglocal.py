@@ -15,23 +15,11 @@ def initlog(ldr,host,etcd):
     etcdip = etcd
 
 def sendlog(*args):
- global leaderip, myhost, etcdip
- z=[]
- knowns=[]
- dt=datetime.datetime.now().strftime("%m/%d/%Y")
- tm=datetime.datetime.now().strftime("%H:%M:%S")
- z=['/TopStor/logmsg2.sh', dt, tm, myhost ]
- for arg in args:
-  z.append(arg)
- knowninfo=get(etcdip, 'known','--prefix')
- for k in knowninfo:
-  knowns.append(k[1])
- msg={'req': 'msg2', 'reply':z}
- put(leaderip, 'notification',' '.join(z))
- sendhost(leaderip, str(msg),'recvreply',myhost)
- for k in knowninfo:
-  sendhost(k[1], str(msg),'recvreply',myhost)
-  knowns.append(k[1])
+ # QSD5.340 (test 677): the same row path as logmsg.py (msg2 to the leader, log/ key and sync/log request for every other node),
+ # so a row made here also reaches the members' files and survives a leader change; the known/ copies never arrived.
+ import logmsg
+ logmsg.initlog(leaderip, myhost)
+ logmsg.sendlog(*args)
 
 if __name__=='__main__':
  etcdip = sys.argv[1]
