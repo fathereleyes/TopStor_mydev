@@ -18,12 +18,11 @@ then
 else
 	etcdip=$myhostip
 fi
-cujobs=(`echo diskreflooper zpooltoimportlooper iscsiwatchdog zfsping topstorrecvreply receivereplylooper checksyncs syncrequestlooper selectsparelooper VolumeChecklooper croncalllooper selectimportlooper retryvolumedeletelooper zfstelemetrylooper`)
+cujobs=(`echo diskreflooper zpooltoimportlooper iscsiwatchdog zfsping receivereplylooper syncrequestlooper selectsparelooper VolumeChecklooper croncalllooper selectimportlooper retryvolumedeletelooper zfstelemetrylooper`)
 declare  -A cmdcjobs
 cmdcjobs['iscsiwatchdog']="/TopStor/iscsiwatchdog.sh" 
 is_container 2>/dev/null && cmdcjobs['iscsiwatchdoglooper']="/TopStor/iscsiwatchdoglooper.sh" 
 cmdcjobs['zfsping']="/pace/zfsping.py"
-cmdcjobs['topstorrecvreply']="echo"
 cmdcjobs['receivereplylooper']="/TopStor/receivereplylooper.sh"
 cmdcjobs['syncrequestlooper']="/pace/syncrequestlooper.sh"
 cmdcjobs['selectsparelooper']="/pace/selectsparelooper.sh"
@@ -31,10 +30,21 @@ cmdcjobs['VolumeChecklooper']="/pace/VolumeChecklooper.sh"
 cmdcjobs['diskreflooper']="/pace/diskreflooper.sh"
 cmdcjobs['zpooltoimportlooper']="/pace/zpooltoimportlooper.sh"
 cmdcjobs['croncalllooper']="/pace/croncalllooper.sh"
-cmdcjobs['checksyncs']="echo"
 cmdcjobs['retryvolumedeletelooper']="/pace/retryvolumedeletelooper.sh"
 cmdcjobs['selectimportlooper']="/pace/selectimportlooper.sh"
 cmdcjobs['zfstelemetrylooper']="/pace/zfstelemetrylooper.sh"
+# QSD5.342 (test 679 QX-080 step 1): a looper's child that had its own job BEFORE the looper ("topstorrecvreply" = "echo",
+# "checksyncs" = "echo") was killed while its looper was still alive: the looper restarted it after its sleep (1 s / 2 s; the
+# etcd reads between two jobs take 2-3 s), then the looper was kill -9'd, the new child was left running with ppid 1 and the
+# new looper started another one: 2 topstorrecvreply.py = 2 consumers of the recvreply queue (2 syncrequest rounds at once for
+# checksyncs).  Now the child is killed with its looper, AFTER the looper is gone.  topstorrecvreply.py must be single: its
+# looper starts only when no copy is left (childmustend).  checksyncs.py is also run by other callers (fapi, logmsg, ...): one
+# of those still running does not hold back the syncrequest looper (as before).
+# (The other loopers' children are one-shot runs that are not killed: no job restarts them, the running one just ends.)
+declare -A childjobs childmustend
+childjobs['receivereplylooper']="/TopStor/topstorrecvreply.py"
+childmustend['receivereplylooper']=1
+childjobs['syncrequestlooper']="checksyncs"
 
 # alive <name>: processes whose command line holds <name>, zombies and this check itself left out
 alive() { ps -eo stat=,args= | awk -v j="$1" '$1 !~ /^Z/ && index($0, j) && $0 !~ /awk -v j=/' | wc -l; }
@@ -64,7 +74,13 @@ do
     echo $job
     fnkillall $job
     w=0; while [ $w -lt 20 ] && [ `alive $job` -ne 0 ]; do sleep 0.5; w=$((w+1)); done
-    if [ `alive $job` -eq 0 ];
+    child=${childjobs[$job]}
+    if [ -n "$child" ] && [ `alive $job` -eq 0 ];
+    then
+     fnkillall $child
+     w=0; while [ $w -lt 20 ] && [ `alive $child` -ne 0 ]; do sleep 0.5; w=$((w+1)); done
+    fi
+    if [ `alive $job` -eq 0 ] && { [ -z "${childmustend[$job]}" ] || [ `alive $child` -eq 0 ]; };
     then
      # the leader may have changed since this refresh began: read it again for every start
      leader=`docker exec etcdclient /TopStor/etcdgetlocal.py leader`

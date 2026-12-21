@@ -4796,3 +4796,28 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   the leader with `dels(syncip, user[0])` after `user` became the name string (first letter as key prefix); not touched here.
   A `volumes/snapshots/create` with a short volume name (q079c for q079c_<n>) is accepted and stored under the short name, and
   `perioddelete` then refuses it (allinfo has no such period).
+
+## 135. Two topstorrecvreply.py (two recvreply consumers) after a take over: refreshdisown killed the python before its looper - `QSD5.342` (2026-12-21) `C`
+* **Symptom (test 679 QX-080 step 1):** on the node that took over, `topstorrecvreply.py` ran twice: one with ppid 1 (orphan),
+  one under `receivereplylooper.sh`; `rabbitmqctl list_queues` showed `recvreply` with 2 consumers, so the node's commands no
+  longer ran one at a time (getdiscovery.sh relies on that) and the orphan kept the leader/etcd address read at its start.
+* **Cause:** `refreshdisown.sh` (run on a take over: pace `leaderlost.sh` / `heartbeat.py` put `refreshdisown/<host> yes`)
+  restarted job `topstorrecvreply` (command `echo`) BEFORE job `receivereplylooper`. The python was killed while its looper was
+  alive; the 2-3 s of etcd reads before the next job are longer than the looper's `sleep 1`, so the old looper always started a
+  new python, was then `kill -9`'d, and that python stayed (ppid 1) next to the new looper's own copy. Same pattern, shorter
+  lived, for `checksyncs` (echo) before `syncrequestlooper` (an orphan `checksyncs.py syncrequest` round next to the new one).
+  The order dates from 2023. (`pkill topstorrecvreply` in docker_primary/bybyleader/resetdocker matches nothing: the process
+  name is cut to 15 characters, `topstorrecvrepl`; left as it is.)
+* **Fix:** `refreshdisown.sh`: jobs `topstorrecvreply` and `checksyncs` are gone; a looper's child (`childjobs`) is killed
+  after the looper is gone, and `receivereplylooper` starts only when no `/TopStor/topstorrecvreply.py` is left
+  (`childmustend`; checksyncs.py of other callers does not hold back the syncrequest looper, as before). Two jobs fewer = 4 etcd
+  reads fewer per refresh. `receivereplylooper.sh`: one looper per node (`flock -w 10` on `/run/receivereplylooper.lock`, fd 9
+  closed for every child so an outliving child never keeps the lock) and, before each start, `pkill -9 -f` of any other
+  `^python /TopStor/topstorrecvreply.py` (its own copy has ended there, so a copy left is an orphan) - an orphan left by the old
+  code goes at the next looper start, also while an older refreshdisown.sh is still the running process. The other loopers'
+  children are one-shot runs (no separate job restarts them): not changed.
+* **Offline cases (sim on a non-product Linux box, real script text, etcd reads stubbed at 1.2 s):** 16/16 - old/old reproduces
+  2 pythons (one not under the looper); new refresh + new looper over an old looper + orphan: 1 python under the looper, orphan
+  gone, at most 1 checksyncs.py, refresh 16.2 s vs 21.0 s old; a 2nd new refresh: still 1; old refresh (still in memory) + new
+  looper file + orphan: 1; a 2nd looper leaves (flock); python killed: the looper starts exactly one; new looper over an orphan:
+  orphan gone; looper kill -9'd with its python alive, new looper at once: lock free in 0.1 s, 1 python.
