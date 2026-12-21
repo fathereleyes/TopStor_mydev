@@ -4648,3 +4648,54 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   container; not done. No loop interval changed; heartbeat and the QSD5.336 spare guards are untouched.
 * **Deploy note:** the API (`fapi.py`, Flask reloader) reloads by itself when its modules change; the TopStor readers are loaded anew by
   every script start. UI build on every node.
+
+## 131. A deleted pool came back as etcd keys: pools/<pool> appeared and vanished every 9 s, info/summary counted it - `QSD5.339` (2026-12-21) `C`
+
+* **Found by:** QC test 676 (QX-077) step 2 (id 6380, validator verdict REAL_APP_BUG), QSD5.338: after `pools/delpool` of a mirror
+  pool owned by the member, the pool was destroyed (gone from `zpool list`, the UI list and the card), but the leader etcd kept
+  `ActPool/<pool>` and `poolnxt/<pool>` and `pools/<pool>` came and went every 9-20 s for more than 12 minutes, so `info/summary`
+  and the etcd prefix said 3 and 4 pools in turn.
+* **Cause:** `DGdestroyPool` deleted `ActPool`, `pools` and `poolnxt` BEFORE `zpool destroy`. While the destroy ran the pool was still
+  imported and still listed by the registry (`hosts/<host>/current`, refreshed by `putzpool` at the very end), so
+  (1) `pace/zpooltoimport.py` `refreshactpool()` (QSD5.325) saw no `ActPool` and wrote the pool's guid back, and (2) the leader loop
+  gave it a next host again (`poolnxt` = the owner itself). After the destroy the owner's import loop found `poolnxt` naming it and
+  the pool not in the registry, wrote `pools/<pool>` BEFORE every import try, the import by id failed (destroyed) and the failure
+  deleted `pools/<pool>` again: every 9 s, for ever (nothing ever removed `poolnxt`). `info/summary` counted the `pools/` prefix.
+  The sync request `Del_<pool>_<guid>` for `ActPool` was a no-op on the members (checksyncs deletes `Del_<prefix>_<name>`), and the
+  `deletedpool` key of `DGdestroyPool.py` (unused script) was a list in one key that nobody read. Same family as the t83 event
+  (an `ActPool` key deleted by hand made the leader adopt an old label set of that pool): nothing recorded that a pool was
+  destroyed on purpose.
+* **Fix (TopStor):** `DGdestroyPool`: first `deletedpool/<pool> = <guid> <epoch>` (the record that the pool is destroyed on purpose),
+  then the destroy (unchanged, with its export/import retry), `putzpool`, and only then `ActPool`, `pools`, `poolnxt` with their
+  sync Del requests (`Del_ActPool_<pool>` now, so the members drop their copy too). A failed destroy keeps the keys and removes
+  the record. The whole script runs inside the privilege check (the destroy part ran outside it); the broken
+  `s$leaderip ync/balancedtype` put is fixed. `DGdestroyPool.py` no longer writes the single `deletedpool` key. `fapi.py`
+  `info/summary`: pools = the live registry (`hosts/<host>/current` through `getalltime()`, without `pree` and `$import`), as
+  `pools/dgsinfo` and the Pools page count them, not the `pools/` prefix (an assignment marker of the import loop).
+* **Fix (pace):** `deletedpool.py` (new): `tombstoned(leaderip, pool, guid)` = a record exists and the guid asked about, or the
+  stored `ActPool/<pool>`, is the destroyed one or absent (a newer pool that got the same name has its own `ActPool` id and is
+  not affected); dry run `cd /pace; python3 deletedpool.py <leaderip> <pool> [guid]`. `zpooltoimport.py`: `refreshactpool()`
+  corrects only a WRONG stored id (the QSD5.325 fix for test 656), never creates an absent one, and does nothing while this node
+  runs a pool destroy (`requests/DGdestroypool/<host>`) or for a tombstoned pool; the reguid retry (`poouids`) drops a tombstoned
+  pool. Import loop: a tombstoned pool is not imported, its `poolnxt`, `ActPool` and `pools/` keys (and sync Del requests) are
+  removed at once; `pools/<pool>` is written only after the import worked (a leftover `pools/` key of the former owner is still
+  removed after a failed try, as before); a pool that NO disk carries is given up after 300 s: no member disk in etcd, `zpool
+  import` lists neither its name nor its id (a scan that does not answer counts as "listed"), and every node the cluster knows
+  (`ipaddr/`, `ActivePartners/`) is ready, continuously (clock in `/root/zpooltoimport.giveup`; one line in
+  `/root/zpooltoimport.log`). Leader loop and `selectimport.py`: no next host for a tombstoned pool; the scan rule never adopts
+  a label set whose name or guid is tombstoned.
+* **Take over is unchanged:** a pool whose owner is down or still coming back (a node not ready), an exported pool (listed), an old
+  label set of a known pool (listed under its name) or a pool whose import fails for another reason (listed) is never given up and
+  is imported as before. Offline cases (fake etcd/registry/zpool, 36 cases: owner down with the member disk present, owner down
+  with no disk visible for 9 min then the disk appears, owner returning with the disks 2 min late, exported pool failing 7.5 min,
+  `zpool import` without an answer, old label sets, destroyed pool, the destroy window, test 656's wrong id, a reused name,
+  selectimport) all pass; the same cases on QSD5.338 fail 13 times (stale keys never removed, tombstone ignored, ActPool re-created).
+* **Verified live (2 VirtualBox nodes, round b676i25-local, deploy by bundle, no node restart):** the stale keys of the pool deleted
+  in b676i25 (`ActPool`/`poolnxt`/`pools/pdhcp433225188`) were removed by the fixed import loop itself 313 s after the deploy
+  ("no disk carries it ... every node ready"), on the leader and in node1's own etcd, and stayed gone. Whole test 676 run locally:
+  all 14 checkpoints agree (info/summary, etcd prefixes, Performance cards, UI lists) within 26-50 s; the pool delete removed
+  `ActPool`, `poolnxt` and `pools/` at +22 s with no flap, only `deletedpool/<pool>` stays; 15 minutes after it (138 reads)
+  info/summary and the `pools/` prefix said 3 every time. P1, pool2 and the 19G pool stayed ONLINE, isinsync yes.
+* **Left as it is:** `deletedpool/<pool>` lives in the leader etcd only (not a sync category); after a leader change the records are
+  gone and a leftover would be handled by the 300 s rule. `selecthost` still names the owner itself as next host of a pool owned by
+  a member (the leader skips only itself); harmless while the owner imports it, not changed.
