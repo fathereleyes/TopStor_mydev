@@ -4760,3 +4760,39 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   `zpool replace -f` ('part of active pool'; not seen here, all stops were graceful): the attempt and its error are logged, the
   pool stays DEGRADED until a person decides. After the step-2 take over node2 never re-guided pool2 (ActPool stayed its import
   guid, no line in node2's `/root/poouids.log`); after step 5 node1 re-guided all three. Not investigated here.
+
+## 134. Leader and member etcd differed: alias '_1', a broken usersigroup/Everyone record, a home change never synced - `QSD5.341` (2026-12-21) `C`
+* **Symptom (test 678 QX-079 step 2, leader vs zfs2's local etcd):** `alias/dhcp869828 = _1` on both sides (etcd's "not found"
+  answer stored as a value); `usersigroup/Everyone = _1/,q072u1/_1/` only on node2 (deleted user q072u1 in it); `usersinfo/qu1`
+  home `/pdhcp102745096/` on the leader but `/NoHome/` on node2 more than 5 minutes after `volumes/create` type HOME.
+* **Cause:** (1) `docker_setup.sh` / `docker_setup.container.sh` put the node's local alias on the leader and filed
+  `sync/alias/Add_<host>_<alias>` without checking it; for a node with no alias etcdgetlocal answers `_1`, so `_1` landed on the
+  leader and every member (`addknown.py` copied it the same way). (2) `UnixChangeUser` read `usersigroup/<group>` for a group that
+  has no record (Everyone is a system group, no product code creates its record), got `_1` and spliced it into
+  `_1/,<user>/_1` (the user in field 2, not in the users field 3); `UnixDelUser` removed users only from field 3, so the name
+  stayed. Each node writes this record into its own etcd, so leader and member drift. (3) `VolumeCreateHOME`,
+  `VolumeDeleteHOME` and fapi `users/userhomechange` rewrote `usersinfo/<user>` on the leader only and filed no sync request;
+  the `volumes` request copies volumes/ only, so a member kept the old record until its next initial sync.
+* **Fix:** (1) docker_setup (both flavours): `_1`/-1/empty/None = no alias: no `alias/<host>` put, no sync Add.
+  `Hostconfig` alias `_1`/empty = clear (key removed + `sync/alias/Del_alias::<host>_<host>`), never stored. pace `addknown`:
+  same guard; its request carries the alias (it carried the IP). pace `checksyncs`: an alias Add request carrying `_1` is not
+  applied (`sentinelvalue`), and `sentinelclean` (every 300 s, each node on its OWN etcd, from `syncrequest`) removes
+  `alias/<host>` = `_1`/-1/empty and `usersigroup/<g>` values starting with `_1/` - the leftovers of the old code go by
+  themselves, no hand edit. (2) `UnixChangeUser` skips a group with no (or a broken) record; `UnixDelUser` drops the user from
+  field 3 by exact name (an emptied list = `NoUser`) and does not rewrite a broken record. (3) after the leader write of
+  `usersinfo/<user>` the three paths file `sync/priv/<user>/request` (+ the leader's mark) as `Priv.py` does; the members copy
+  the record (`checksyncs` priv = `synckeys usersinfo/<user>`). The UI already shows the host name for a missing or `_1` alias.
+* **Offline cases:** python 13/13 (alias Add `_1` ignored, real/underscore alias kept; sentinelclean removes `_1`/-1 alias and
+  the `_1/` group record, keeps real alias, a longer key with the same prefix and real groups; 300 s throttle; addknown guard),
+  shell 25/25 (both docker_setup flavours x 6 alias values; UnixChangeUser guard x 5 records; UnixDelUser field-3 removal:
+  middle, only, prefix-name kept, absent, first, broken record not rewritten; priv request in both home scripts).
+* **Verified live (round b678i27-local, bundle deploy):** 4-5 s after the deploy (node1 15:33:08, node2 15:34:30) `sentinelclean` removed
+  `alias/dhcp869828` from the leader etcd and node2's local etcd, and `usersigroup/Everyone` from node2. Test 678 steps 1-4 run
+  locally: after `volumes/create` HOME qu1, `usersinfo/qu1` named the pool on node2 at the first check (about 30 s); leader vs
+  node2: every synced key equal by name + sha256, no `_1`, no empty value; after C0 no q079/qu1_ key on either side, fixtures
+  unchanged, `usersinfo/qu1` back to NoHome on both, isinsync=yes.
+* **Left as it is:** `cversion/<host>` on a member is a node-local copy written by the product pull; a bundle deploy +
+  refreshcversion updates only the leader (QC tool note, not product). `groupsyncall` (initial sync) deletes a group missing on
+  the leader with `dels(syncip, user[0])` after `user` became the name string (first letter as key prefix); not touched here.
+  A `volumes/snapshots/create` with a short volume name (q079c for q079c_<n>) is accepted and stored under the short name, and
+  `perioddelete` then refuses it (allinfo has no such period).
