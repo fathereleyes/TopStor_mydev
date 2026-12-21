@@ -4699,3 +4699,30 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Left as it is:** `deletedpool/<pool>` lives in the leader etcd only (not a sync category); after a leader change the records are
   gone and a leftover would be handled by the 300 s rule. `selecthost` still names the owner itself as next host of a pool owned by
   a member (the leader skips only itself); harmless while the owner imports it, not changed.
+
+## 132. Logs written before a leader change were gone after it: the cluster log was only the leader's own file - `QSD5.340` (2026-12-21) `C`
+* **Symptom (test 677 QX-078 step 2):** after the leader stopped, info/logs and #/logs on the cluster address (served by the new
+  leader) listed none of the rows the old leader had; `grep` on the new leader's `/TopStordata/TopStorglobal.log` found 0.
+* **Cause:** info/logs (`getlogs.py`) tails the serving node's local file, and only the leader's file was written (`logmsg.py` msg2 to
+  the leader). The msg2 copies to `known/` never arrived: `known/` is empty once a node was lost (heartbeat.py deletes it, only a
+  fresh join adds it). The `log/<host>_<stamp>` keys were copied to the members (checksyncs -> synclogs.sh) but never read back,
+  and the originating node pre-marked its own sync request, so it never got its own row. The 'logall' pull is unused.
+* **Fix (TopStor):** `synclogs.sh` appends the synced row to the node's own file (through `logmsg2.sh`; `_1` = missing key).
+  `logmsg2.sh` writes a row once per date+time+host+type+user+code, under a flock shared with `logmerge.py`. `logmsg.py` writes
+  `log/` first, sends one msg2 to the leader only, inside try (a failed send no longer aborts the row), and pre-marks the LEADER
+  (not the originator) as done; when the send failed nobody is marked and the leader takes the row through the sync too.
+  `logmsglocal.py` uses the same path. `logmerge.py` (new): `merge <readip> [copyto]` = rows of `log/` missing in the file, once
+  each, file put in date+time order (in place, same inode), missing keys copied to the node's etcd; `prune <ip> [days]` = `log/`
+  and `sync/log` keys older than 7 days (one range delete per host).
+* **Fix (pace):** `checksyncs.py` restetcd (every member start: return, join) starts `logmerge.py merge <leaderip> <myip>` in the
+  background; syncrequest runs `logmerge.py prune` on the node's own etcd once an hour (detached, timeout 300, nice 10,
+  `/root/logmerge.log`). `leaderlost.sh`: after the take over, in the background (20 s later, output redirected),
+  `logmerge.py merge` from the new leader's etcd; the import and the cluster address do not wait for it.
+* **Offline cases:** 16 shell (logmsg2 dedupe and format, synclogs append/copy/re-sync/missing key/glob) and 16 python (rowof =
+  logmsg2 line, ordering, merge + copy + idempotent, prune ranges, logmsg pre-mark / failed send / no known/ fan-out) all pass.
+* **Verified live (round b677i26-local, bundle deploy):** step 1 the member's 10 sync rows and the leader's 15 admin rows were in
+  BOTH files; step 2 after the leader stop all 25 listed once by info/logs, #/logs and the new leader's file, Partst05/02 listed
+  (the take-over merge added 737 rows the new leader had only as keys); step 4 after the return all 36 rows (+ step 3, node-down)
+  once in both files (return merge 1994 rows, 244 keys copied). First prune removed 2694 / 3039 keys older than 7 days.
+* **Left as it is:** a row logged while no leader etcd answers (the survivor's contper03 alert) gets no `log/` key and stays only
+  in that node's file. Identical events in the same second are now one row. The 'logall' request still overwrites the file (unused).
