@@ -4726,3 +4726,37 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   once in both files (return merge 1994 rows, 244 keys copied). First prune removed 2694 / 3039 keys older than 7 days.
 * **Left as it is:** a row logged while no leader etcd answers (the survivor's contper03 alert) gets no `log/` key and stays only
   in that node's file. Identical events in the same second are now one row. The 'logall' request still overwrites the file (unused).
+
+## 133. A returning node's legs stayed UNAVAIL for ever when the pool had been imported under node-local /dev/sdX paths - `QSD5.340` (2026-12-21) `C`
+* **Symptom (test 677 QX-078, before step 5):** after the leader node1 was stopped and returned, node2 owned pdhcp1212628996
+  DEGRADED: node1's legs `2676574122954970450 UNAVAIL was /dev/sdk1` and `12586517063586386125 UNAVAIL was /dev/sdj1`; no
+  resilver, `/root/sparedecisions.log`: 'left as it is: the node of the leg is not known'. P1 and pool2 got their node1 legs back.
+  Stopping node2 then would have made node1 import that pool from its stale legs.
+* **Cause:** ZFS keeps a missing leg under the path it saw last; here node1's own name of the disk (`/dev/sdk1`). On node2 node1's
+  disks come back over iSCSI as other sdX (sdl, sdm), and node2's sdk/sdj are other disks (stale P1 labels): ZFS opens the recorded
+  path, finds a foreign label and keeps the leg UNAVAIL ('label missing or invalid'). The returned disk is not free (its label
+  names a member of the imported pool, `zfslabels.foreignreason` 'member of imported pool'), so the optimizer never offers it;
+  and QSD5.336 (`poollegs.maystub`) stubs a dead leg only when its node is known (from a by-id path or `/root/leghosts.json`, which
+  only notes legs that were healthy HERE). Before QSD5.336 every dead leg was stubbed at once, and the returning disk then healed
+  the stub as a 'stale former leg'; that is how P1 and pool2 (by-id legs, node known) came back.
+* **Fix (pace):** `poollegs.mayreattach` finds the leg's own disk by its ZFS label, never by the path: a dead leg (UNAVAIL /
+  FAULTED / REMOVED; not a dm stub, not in a replacing group, a real healthy leg left in its vdev) whose pool guid + vdev guid label
+  is on exactly ONE cluster disk seen here (`lsscsi` LIO) that no leg of any imported pool holds (`poollegs.inuse`: path or scsi id
+  of every leg that is not dead; those disks are not even read; one 128 KB label read per other disk, only for such a leg).
+  `selectspare.reattach` (first in `solvedegradedraid`): `zpool online <pool> <guid>` when the recorded path leads to that disk,
+  else `zpool replace -f <pool> <guid> scsi-<id>` of its own disk (ZFS accepts it: the label is 'exported' after a graceful stop);
+  checked again right before the command; resilver from the healthy leg. Anything else = nothing done here, the QSD5.336 rules run
+  unchanged (key '<pool> <leg> back' in `/root/sparedecisions.log`). `poollegs.py <pool>` (dry run) prints the re-attach decision.
+* **Offline cases:** 26 new (the live sdX case through `solvedegradedraid`: each leg replaced by the disk with ITS label, P1 with
+  stale labels at the recorded sdX untouched; other-pool/free disk at the same sdX; same vdev guid with another pool guid; by-id
+  leg back at its path = online only; by-id link to a foreign disk = replace; dm stub; healthy leg by guid/by-id/sdX (0 label
+  reads); no healthy leg left; label on two disks; disk held by another pool; resilvering; replacing group; raidz1 one/two dead;
+  node away: QSD5.336 'node not known' and dm stub as before; zpool no answer) and the 35 QSD5.336 cases all pass.
+* **Verified live (round b677i26-local, bundle deploy 13:45 node time):** one minute after the deploy the product replaced
+  2676574122954970450 by scsi-..a7ccb20c (13:46:20) and 12586517063586386125 by scsi-..b8dd1cdd (13:46:23), resilvered 5.63M with
+  0 errors, reguid 13:46:31 (ActPool updated), all three pools ONLINE. Step 5 (stop the leader node2): node1 imported the three
+  pools by their CURRENT guids, stubbed node2's legs (node known), and after the return all three resilvered ONLINE in 2 minutes.
+* **Left as it is:** a leg whose label is still 'active' (its node lost power, never exported) is expected to be refused by
+  `zpool replace -f` ('part of active pool'; not seen here, all stops were graceful): the attempt and its error are logged, the
+  pool stays DEGRADED until a person decides. After the step-2 take over node2 never re-guided pool2 (ActPool stayed its import
+  guid, no line in node2's `/root/poouids.log`); after step 5 node1 re-guided all three. Not investigated here.
