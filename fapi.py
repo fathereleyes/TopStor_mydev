@@ -3529,10 +3529,12 @@ def get_service_summary():
         groups_data = etcdgetjson(leaderip, 'usersigroup', '--prefix')
         groups_count = len(groups_data) if isinstance(groups_data, list) else 0
 
-        # 2. Pools (Standard data)
-        # fapi.py native approach: get('pools/','--prefix')
-        pools_data = get('pools/', '--prefix')
-        pools_count = len(pools_data) if isinstance(pools_data, list) else 0
+        # 2. Pools: the live registry (hosts/<host>/current, the pools that are imported now), as pools/dgsinfo and the Pools page
+        # count them; not the free-disk pseudo pool 'pree' and not the '$import' entry of a running 'zpool import'.  QSD5.339 (QC
+        # test 676 step 2): the etcd prefix pools/ is an assignment marker of the import loop (written around an import, left behind
+        # by a destroy), so it counted a destroyed pool for minutes.
+        getalltime()
+        pools_count = len([p for p in allinfo.get('pools', {}) if 'pree' not in str(p) and '$import' not in str(p)])
 
         # 3. Categorize Volumes (Standard data)
         # fapi.py native approach: get('vol', '--prefix')

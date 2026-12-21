@@ -50,18 +50,13 @@ echo iam in >> /root/tmp2
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` running $userreq 
  docker exec etcdclient /TopStor/logmsg.py DGst5 info $userreq $pool
   guid=`zpool get -H -o value guid $pool 2>/dev/null`
+  [ -n "$guid" ] || guid='-'
   stamp=`date +%s`
-  ETCDCTL_API=3 /pace/etcddel.py $leaderip ActPool/$pool 
-  ETCDCTL_API=3 /pace/etcddel.py $leaderip sync/ActPool/ ${pool} 
-  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/ActPool/Del_${pool}_$guid/request actpools_$stamp 
-  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/ActPool/Del_${pool}_$guid/request/$leader actpools_$stamp 
-  ETCDCTL_API=3 /pace/etcddel.py $leaderip pools $pool
-  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/pools/Del_pools_${pool}/request pools_$stamp 
-  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/pools/Del_pools_${pool}/request/$leader pools_$stamp
-  ETCDCTL_API=3 /pace/etcddel.py $leaderip poolnxt $pool
-  ETCDCTL_API=3 /pace/etcddel.py $leaderip sync/poolnxt/ ${pool}
-  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/poolnxt/Del_poolnxt_${pool}/request poolnxt_$stamp
-  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/poolnxt/Del_poolnxt_${pool}/request/$leader poolnxt_$stamp
+  # QSD5.339 (QC test 676 step 2): the record that this pool is destroyed on purpose comes FIRST (pace/deletedpool.py).  The
+  # pool keys (ActPool, pools, poolnxt) used to be deleted before the destroy: while it ran the pool was still imported and in
+  # the registry, so the loops wrote ActPool and poolnxt back and the import loop tried to import the destroyed pool for ever
+  # (pools/<pool> came and went every 9 s).  Now: record, destroy, registry refresh (putzpool), then the keys.
+  /pace/etcdput.py $leaderip deletedpool/$pool "$guid $stamp"
   rm -f /TopStordata/$pool
   #ETCDCTL_API=3 /TopStor/deltolocal.py pools $pool
   ETCDCTL_API=3 /pace/etcddel.py $leaderip fixpool/$pool
@@ -75,16 +70,16 @@ echo iam in >> /root/tmp2
   crontab /TopStordata/cronfile
   ETCDCTL_API=3 /pace/etcddel.py $leaderip balance $pool
   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/balancedtype/Del_balance_${pool}/request balancedtype_$stamp 
-  ETCDCTL_API=3 /pace/etcdput.py s$leaderip ync/balancedtype/Del_balance_${pool}/request/$leader balancedtype_$stamp 
+  ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/balancedtype/Del_balance_${pool}/request/$leader balancedtype_$stamp 
   ETCDCTL_API=3 /pace/etcddel.py $leaderip vol $pool
   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/all/request volumes_$stamp 
   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/volumes/all/request/$leader volumes_$stamp 
 
   echo > /etc/exports
- fi
  echo iam here2 >> /root/tmp2
  /sbin/zpool destroy -f $pool 2>/root/dgdestroyerror
- if [ $? -ne 0 ]; then
+ destroyrc=$?
+ if [ $destroyrc -ne 0 ]; then
    /sbin/zpool export -f $pool
    sleep 1
    # the import right after the export sometimes finds no pool ("cannot import: no such pool available") while the
@@ -103,13 +98,31 @@ echo iam in >> /root/tmp2
    done
    sleep 1
    /sbin/zpool destroy -f $pool 2>/root/dgdestroyerror
+   destroyrc=$?
  fi
- if [ $? -ne 0 ]; then
+ # the registry (hosts/<host>/current) must stop listing the pool before its keys go, or the loops see it and write them again
+ /pace/putzpool.py $leaderip
+ if [ $destroyrc -ne 0 ]; then
+   # not destroyed: the pool keeps its keys, the record goes (the pool may be imported or taken over again as before)
+   /pace/etcddel.py $leaderip deletedpool/$pool
    docker exec etcdclient /TopStor/logmsg.py DGfa5 error $userreq $pool
  else
+   # the sync requests use the forms pace/checksyncs.py applies on every node: Del_<prefix>_<pool> (Del_<pool>_<guid> was a no-op)
+   ETCDCTL_API=3 /pace/etcddel.py $leaderip ActPool/$pool 
+   ETCDCTL_API=3 /pace/etcddel.py $leaderip sync/ActPool/ ${pool} 
+   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/ActPool/Del_ActPool_${pool}/request actpools_$stamp 
+   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/ActPool/Del_ActPool_${pool}/request/$leader actpools_$stamp 
+   ETCDCTL_API=3 /pace/etcddel.py $leaderip pools $pool
+   ETCDCTL_API=3 /pace/etcddel.py $leaderip sync/pools/ ${pool}
+   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/pools/Del_pools_${pool}/request pools_$stamp 
+   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/pools/Del_pools_${pool}/request/$leader pools_$stamp
+   ETCDCTL_API=3 /pace/etcddel.py $leaderip poolnxt $pool
+   ETCDCTL_API=3 /pace/etcddel.py $leaderip sync/poolnxt/ ${pool}
+   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/poolnxt/Del_poolnxt_${pool}/request poolnxt_$stamp
+   ETCDCTL_API=3 /pace/etcdput.py $leaderip sync/poolnxt/Del_poolnxt_${pool}/request/$leader poolnxt_$stamp
    docker exec etcdclient /TopStor/logmsg.py DGsu5 info $userreq $pool 
-fi
-/pace/etcddel.py $leaderip requests/DGdestroypool/$myhost $myhost/$userreq
-#systemctl restart zfs-zed
+ fi
+ /pace/etcddel.py $leaderip requests/DGdestroypool/$myhost $myhost/$userreq
+ #systemctl restart zfs-zed
  docker exec etcdclient /TopStor/logqueue.py `basename "$0"` stop $userreq 
-/pace/putzpool.py $leaderip
+fi

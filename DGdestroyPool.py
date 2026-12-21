@@ -15,18 +15,14 @@ def send(*bargs):
 	else:
 		args=bargs
 	pool=args[0]
-	x=get('deletedpool','--prefix')
-	try:
-	 oldx=x[0][1]
-	except:
-	 oldx='0'
-	print('x',oldx)
 	pool=str(pool).split()[-1]
 	with open('/root/DGdespool2','w') as f:
 		f.write(str(bargs))
-	put('deletedpool',oldx.replace('/'+str(pool),'')+'/'+str(pool))
+	# QSD5.339: the record of a destroyed pool (deletedpool/<pool>) is written by /TopStor/DGdestroyPool on the owner, before the
+	# destroy (pace/deletedpool.py).  The single key 'deletedpool' written here (a list joined with '/', read back with a prefix
+	# read that also matched the per-pool keys) was read by nobody and is not written any more.
 	with open('/root/DGdespool','w') as f:
-		f.write('deletkey='+str(x)+'/'+str(pool)+'\n')
+		f.write('pool='+str(pool)+'\n')
 	with open('/root/DGdespool','a') as f:
 		f.write('args='+str(args)+'\n')
 	z=[]
