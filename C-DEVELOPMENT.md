@@ -4823,9 +4823,10 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   orphan gone; looper kill -9'd with its python alive, new looper at once: lock free in 0.1 s, 1 python.
 * **Verified live (round b679i28-local, bundle deploy):** the orphan of the failed run (node1 pid 410568, ppid 1, 2 recvreply
   consumers) went through the product: a refreshdisown request (the `leaderlost.sh` command) on node1, whose running
-  refreshdisown.sh was still the old code, killed every copy, and the new looper's singleton removed the copy the old order
-  re-orphans: 1 python under the looper, 1 consumer. Test 679 steps 1-5 locally: before, after stopping node1 (node2 took over
+  refreshdisown.sh was still the old code, killed every copy (410568 too); the copy the old order re-orphans was gone as well
+  (by the new looper's singleton: seen in offline case C, not logged live): 1 python under the looper, 1 consumer. Test 679 steps 1-5 locally: before, after stopping node1 (node2 took over
   with its OLD in-memory refreshdisown + the new looper: 1 copy) and after the return, every looper once on each node,
-  `recvreply` 1 consumer / 0 messages, flags 0; a group add was applied on the leader within 8-15 s. An extra take over back to
-  node1 ran the NEW refreshdisown against live loopers: 1 copy. Take over times unchanged: leaderlost +22/+23 s after power off,
-  imports +92/+100/+113 s and +87/+108/+120 s (b677i26-local: +23 s, +90/+99/+113 s); refresh span 28 s old and new.
+  `recvreply` 1 consumer / 0 messages, flags 0; a group add was applied on the leader within about 15 s. An extra take over back to
+  node1 ran the NEW refreshdisown against live loopers: 1 copy. Take over times: leaderlost +22/+23 s after power off,
+  imports +92/+100/+113 s and +87/+108/+120 s (b677i26-local: +23 s, +90/+99/+113 s: the 2nd run's last
+  two imports 7-9 s later, about one 9 s zpooltoimport round); refresh span 28 s old and new.
