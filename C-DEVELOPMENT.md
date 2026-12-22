@@ -4830,3 +4830,18 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   node1 ran the NEW refreshdisown against live loopers: 1 copy. Take over times: leaderlost +22/+23 s after power off,
   imports +92/+100/+113 s and +87/+108/+120 s (b677i26-local: +23 s, +90/+99/+113 s: the 2nd run's last
   two imports 7-9 s later, about one 9 s zpooltoimport round); refresh span 28 s old and new.
+
+## 136. The pool card never said "not balanced", and "balanced" with a lost leg - `QSD5.343` (2026-12-22) `C`
+* **Symptom (test 681 QX-082 step 2):** a mirror repaired with both legs on one node has `raidrank [4,0]` in `pools/dgsinfo`, which
+  the card shows as "Highly Available, balanced". For up to 116 s after a leg was lost (DEGRADED, leg UNAVAIL) it said "balanced" too.
+* **Cause:** (1) `raidrank[0]` had two meanings: `PoolCard.jsx` needs < 0 for "not balanced"; `selectospare.py` compares scores
+  (smaller is better). 706b9162 (QSD5.313 sync) made TopStor `raidrank.py` equal to the pace copy, which returns the score (sum of
+  squares of legs per host, never negative). (2) `putzpool.py` counted only `dm-` placeholders in `missingdisks`.
+* **Fix:** `getraidrank` keeps the score, unchanged. New `balancerank` in `raidrank.py`: 0 = the same number of working legs on each
+  of at least two nodes, else -1 (the rule before 706b9162; new: a leg without a node is not balanced, and cache/log/spare groups
+  are ignored, so a pool with one cache disk can be balanced). `allphysicalinfo.py` puts it into `raidrank[0]`; both files are
+  equal in TopStor and pace. pace `putzpool.py`: an UNAVAIL/FAULTED/REMOVED leg of a mirror or raidz counts as missing at once.
+  No UI change.
+* **Spare choice:** the running `selectspare.py` uses `fastselect.optimizedisks`, which does not read raidrank.
+* **Offline cases:** 58/58 (cards for mirror, raidz, stripe, cache, 3 hosts; replayed `zpool status`; score equal on 15024 inputs).
+  Not verified live yet.
