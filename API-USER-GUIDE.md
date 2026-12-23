@@ -62,7 +62,7 @@ curl -sk "https://NODE:8443/api/v1/partners/partnerlist?token=$T"
 | `/pools/newpool` | `disks[]`, `redundancy`, `useable`, `owner`, `cache[]`, `cache_bool`, `status` | create a pool |
 | `/pools/addtopool` | `pool`, `redundancy`, `useable`, `owner` (+ `disks[]`) | add a group to a pool |
 | `/pools/delpool` | `pool`, `owner` | delete a pool |
-| `/pools/actionOnDisk` | `action`, `actualdisk`, `pool`, `owner` | offline / online / replace a disk |
+| `/pools/actionOnDisk` | `action`, `actualdisk`, `pool`, `owner` | `action`: `online` or `offline`; the disk must be in `pool` |
 | `/pools/cachespares`, `/pools/delcachespares` | `cache_disks[]` | add / remove cache or spare disks (JSON `response` + `message`; 400 on no disks) |
 | `/pools/updatecache` | `pool`, `host`, `raids`, `cache[]`, `owner` | change a pool's cache layout |
 

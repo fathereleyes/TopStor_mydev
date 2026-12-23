@@ -4970,9 +4970,18 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   30 minutes (test 682 step 3). For admin without an account the record in the node's own etcd decides. Any other user without an account is
   waited for as before. For the same reason `UnixChangePass` did not run for admin, so section 139's removal of an old login record on a
   member did not happen for him; it runs on the members now. On the leader it still does not run: it would recreate Prometheus and Grafana.
+* **Fields of a volume (second round, `fapi.py`):** `Subnet`, `groups`, `statusmount`, `size`, `active`, the NFS root and group fields, port, initiators and
+  the domain fields went unchecked into the scripts, which take words by position (`awk`) and put some into `sed`. `FIELD_FORM` holds one strict
+  form per field; `volumes/create` and `volumes/config` answer `badfield` with the `field` before anything is queued or the cached record is
+  changed. Nothing is cleaned silently. A new field that becomes a word of a script needs a line there. Only `groups`, `ipaddress`,
+  `Subnet`, `statusmount` and `user` of a request go into the record (it also kept the caller's token). An IPv6 address with `%` is refused.
+* **Tab or new line in any field:** `postchange`, the one place that queues commands, refuses control characters (`badfield`). Blanks
+  are taken out of list fields (`disks[]`) as they already were out of text fields.
+* **`pools/actionOnDisk`:** only `online` and `offline` (`badaction`), an existing pool (`nopool`) and a disk of that pool (`nodisk`).
+* **Create without groups:** `groups=` empty shifted all later words of the CIFS and HOME command; it is `NoGroup` now, as in config.
 * **Not changed:** the web page sends the same calls (no UI build); it shows no text for a refusal (the pages are hidden without the flag, but Updates
   says "initiated successfully" for any answer). Other findings: QC round files.
 * **Offline cases:** 279/279 route checks (12 roles on 13 calls, API keys, 25 file names, versions, sources, 36 type/name pairs on both routes, the
   page's own calls give the same command as before), 54/54 sync checks (one and two nodes, old against new); sections 137-139 again
-  83/83, 130/130, 138/138, 12/12, 13/13. Python 3.9 syntax.
+  83/83, 130/130, 138/138, 12/12, 13/13; 367/367 field checks (each volume type, old against new). Python 3.9 syntax.
 * **Verified live:** open.
