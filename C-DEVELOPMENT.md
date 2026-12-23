@@ -4859,5 +4859,8 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   still a stub: "missing disks". Follower returned: all 3 pools "balanced", one leg per node, 3 min 38 s after the start of the
   return, both borrowed disks free again. Re-attach: two legs that the old code had not put back in about 10 minutes went ONLINE at
   the first try of the new code (`zpool online <disk name>` rc 0).
+* **Seen in the same run, not fixed:** 28 s after the loss `pools/dgsinfo` had no pools and no free disks for about 2 s (one time in
+  two runs), then "missing disks" again. Likely cause, from the code only: `hostlost` in `heartbeat.py` calls `dels(etcd, 'host', host)`
+  and `etcddel` also matches the value, so the leader's own `hosts/<leader>/current` can go too until its next report. Older code.
 * **Deploy note:** `zfsping.py` imports `putzpool` once and also writes `hosts/<host>/current`. After a deploy without a node restart it
   keeps the old code: the card then switched between "missing disks" and "not balanced" (first run). Restart it with the deploy.
