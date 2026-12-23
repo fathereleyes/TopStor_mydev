@@ -14,7 +14,7 @@ import re, ipaddress, traceback
 import Hostsconfig
 from Hostconfig import config, ntp_refusal
 from allphysicalinfo import getall, initallphy
-from uservalid import check_new_user_coded, logname
+from uservalid import check_new_user_coded, check_password, logname
 from UnixChkUser import setlogin, valid_token
 import sqlite3
 from etcdget2 import etcdgetjson
@@ -806,7 +806,7 @@ REQUIRED_PARAMS = {'/api/v1/'+p: v.split() for p, v in {
  'hosts/evacuate': 'name', 'users/usersauth': 'auths tochange', 'users/userauths': 'username', 'groups/UnixAddgroup': 'name users',
  'groups/groupdel': 'name', 'users/userdel': 'name tenant', 'users/UnixAddUser': 'name', 'partners/partnerdel': 'name',
  'partners/AddPartner': 'alias ip port type', 'tenant/adduser': 'name tenant', 'users/grouplist': 'tenant',
- 'hosts/getConfig': 'nodeName', 'users/userhomechange': 'name'}.items()}
+ 'hosts/getConfig': 'nodeName', 'users/userhomechange': 'name', 'user/changepass': 'username password'}.items()}
 # snapshots/create needs a different set per snapsel (QSD5.324: Minutely/Hourly/Weekly send no name)
 SNAPSEL_REQUIRED = {'Once': 'name volume pool', 'Minutely': 'volume pool every keep', 'Hourly': 'volume pool sminute every keep',
                     'Weekly': 'volume pool stime every keep'}
@@ -2709,12 +2709,20 @@ def userhomechange(data):
 def changepass(data):
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
- data['user'] = data['response']
- print('#############################')
- print(masked(data))
- print('###########################')
- config(leader, leaderip,myhost, data)
- return data
+ # QSD5.344: a user changes his own password; another user's needs the privilege Box_Users; admin's only admin/system.  The
+ # whole request went to Hostconfig.config(), which also changes alias, addresses, NTP, DNS ...: now only these three fields go
+ # on.  The answer no longer repeats the request (password, token); 'error' as in the maintainer's qcv-merged-20261123.
+ user, target = data['response'], str(data['username'])
+ reply = {'response': user, 'username': target}
+ if user not in ('admin', 'system') and target != user and (target == 'admin' or not has_privilege('Box_Users', user)):
+  logmsg.sendlog('Priv1004','error','system',user)
+  return dict(reply, error='noprivilege', message='not authorized: the password was not changed')
+ if target != 'admin' and str(get('usersinfo/'+target)[0]) in ('_1', '-1', '', 'None'):
+  return dict(reply, error='nouser', message='there is no user '+target)
+ config(leader, leaderip, myhost, {'user': user, 'username': target, 'password': data['password']})
+ if check_password(data['password']):      # config() refused it with the same check and logged it
+  return dict(reply, error='badpassword', message='password refused: '+check_password(data['password']))
+ return reply
 
 
 
@@ -2740,6 +2748,7 @@ def hostconfig(data):
   logmsg.sendlog('Priv1004','error','system',data['response'])
   data['error'] = 'noprivilege'
   return data
+ data.pop('password', None)     # QSD5.344: config() would set the password of 'username' with it; only user/changepass does that
  if 'ipaddr' in data:
     isvu =  int(is_valid_ip(data['ipaddr']))+int(is_unique_ip(data['ipaddr']))
     if isvu == 0:

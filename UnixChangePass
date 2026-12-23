@@ -9,6 +9,9 @@ userpass=`/TopStor/decthis.sh $username $pas | awk -F'_result' '{print $2}'`
 userreq=`echo $@  | awk '{print $2}'`;
 privilege="Box_Users";
 contrun=`./privthis.sh $privilege $userreq`;
+# QSD5.344: a user without the privilege changes his own password (fapi.py changepass).  Refused here, the new password never reached
+# the unix and CIFS accounts and the request stayed pending on every node: the cluster was "not in sync" for good
+if [[ -n "$username" && "$username" == "$userreq" ]]; then contrun=true; fi
 if [[ $contrun == 'true' ]]
 then
 	leaderip=`docker exec etcdclient /TopStor/etcdgetlocal.py leaderip`
