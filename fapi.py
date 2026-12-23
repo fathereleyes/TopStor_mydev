@@ -92,7 +92,7 @@ allinfo = 0
 def is_valid_ip(ip):
     try:
         ipaddress.ip_address(ip)
-        return 0 
+        return 0
     except ValueError:
         return 10 
 
@@ -114,7 +114,7 @@ def is_unique_ip(ip, vtype='NZ#@A' ):
                     print("Invalid IP")
                     return 100 
         print("Valid IP")
-        return 0 
+        return 0
 
 # Every user is a member of the group Everyone, always: the front end neither shows nor edits it, so the group lists
 # it sends never contain it.  Every command that sets the groups of a user goes through this function.
@@ -3626,8 +3626,15 @@ def offlineOrOnlineDisk(data):
     getalltime()
     action = data['action']
     pool = data['pool']
-    disk = data['actualdisk'] # "scsi-*" format. 
+    disk = data['actualdisk'] # "scsi-*" format.
     #disk = data['actualdisk'] # "sd*" format.
+    # QSD5.344: the three words go to 'zpool <action> <pool> <disk>' as they are
+    if action not in ('online', 'offline'):
+      return {'response': 'error', 'error': 'badaction', 'message': 'action must be online or offline: nothing changed'}
+    if pool == 'pree' or pool not in allinfo['pools']:
+      return {'response': 'error', 'error': 'nopool', 'message': 'there is no pool '+pool+': nothing changed'}
+    if not any(x.get('pool') == pool and disk in (x.get('actualdisk'), x.get('name')) for x in allinfo['disks'].values()):
+      return {'response': 'error', 'error': 'nodisk', 'message': 'the pool '+pool+' has no disk '+disk+': nothing changed'}
     data['owner'] = allinfo['pools'][pool]['host']
     ownerip = allinfo['hosts'][data['owner']]['ipaddress']
     datastr = myhost + ' ' + data['user'] + ' ' + leaderip + ' ' + action + ' ' + pool + ' ' + disk
