@@ -5019,7 +5019,12 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   refused for ever; between two legs of the SAME pool the check would have passed, and ZFS opens a disk through this link.
 * **Now (`zfslabels.py` `partlink`):** the link is compared with the disk; when it is wrong udev is asked for both disks (at most once a minute), and
   while it stays wrong the disk is not used (`foreignreason`, `reattach` in `selectspare.py`). `/root/foreigndisks.log` tells it.
-* **Verified live:** two crossed links on the leader; repaired, both legs back within 1 minute. Offline 14/14.
+* **No partition at all (`unreadtable`):** after a start of a node the kernel had not read the partition tables of two LUNs of the other node (no
+  `sdX1`). ZFS keeps its label in the partition, so a leg of a healthy pool was reported as free by that node; the leader's own check
+  still refused it, a node that takes over would not have. A disk with a GPT table and no partition is read again (`blockdev --rereadpt`, once
+  per disk) and is not used while that fails.
+* **Verified live:** two crossed links on the leader; repaired, both legs back within 1 minute. Two unread tables on the member: read again, the
+  disks are no longer listed as free. Offline 14/14 and 10/10.
 
 ## 144. A leader with writes under way took 13 minutes to shut down, and nobody took over meanwhile - `QSD5.344` (2026-12-23) `C`
 * **Cause:** every leg of a pool, the node's own disks too, is an iSCSI disk. At a shutdown `iscsi-shutdown.service` logs out of all targets. systemd
