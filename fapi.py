@@ -92,7 +92,7 @@ allinfo = 0
 def is_valid_ip(ip):
     try:
         ipaddress.ip_address(ip)
-        return 0
+        return 10 if '%' in str(ip) else 0      # QSD5.344: any text may follow the % of an IPv6 address
     except ValueError:
         return 10 
 
@@ -2319,6 +2319,13 @@ def volumecreate(data):
  refusal = volume_type_refusal('/api/v1/volumes/create', data.get('type'))
  if refusal:
   return refusal
+ if data['type'] == 'CIFS' and data.get('groups') == '':
+  data['groups'] = 'NoGroup'
+ if 'HOME' in data['type'] and data.get('active') == '':
+  data['active'] = 'active'
+ refusal = field_refusal(data, 'name size Subnet active '+CREATE_FIELDS[data['type']])
+ if refusal:
+  return dict(refusal, response='rejected: '+refusal['message'], name=data.get('name'), type=data['type'])
  datastr = ''
  datatype = ip_context(data['type'], data.get('domname',''))
  # QSD5.324 (test 655 step 2): a home folder is made FOR an existing user, so its name is a user name by definition:
@@ -2529,6 +2536,27 @@ def quota_parse(value):
   return None, 'quota must be larger than 0'
  return q, gb
 
+# QSD5.344: the form of every field of volumes/create and volumes/config that becomes a word of a root script (awk takes the words apart,
+# sed gets some of them inside its expression).  Another value is refused, nothing is cleaned.  Type, pool, address, CHAP and quota
+# have their own checks.  A group may be <domain>\\<group>
+_WORD = r'[\w.@+][\w.@+-]*'
+_GROUP = r'(?:[\w.][\w.-]*\\)?'+_WORD
+_HOST = r'(?:[A-Za-z0-9][A-Za-z0-9.:-]*)?'
+FIELD_FORM = {'name': r'[A-Za-z0-9_][A-Za-z0-9_.:-]*', 'size': r'[0-9]+(?:\.[0-9]+)?[KMGTkmgt]?[Bb]?', 'Subnet': r'[0-9]|[12][0-9]|3[0-2]',
+ 'active': r'[A-Za-z]+|1', 'statusmount': r'[A-Za-z]+|-', 'groups': _GROUP+'(?:,'+_GROUP+')*,?', 'portalport': r'[0-9]{1,5}',
+ 'initiators': r'[A-Za-z0-9][A-Za-z0-9_.:-]*(?:,[A-Za-z0-9][A-Za-z0-9_.:-]*)*,?', 'rootname': _WORD, 'groupname': _WORD, 'rootid': r'[0-9]+',
+ 'groupid': r'[0-9]+', 'domname': r'[A-Za-z0-9_][A-Za-z0-9_.-]*', 'domsrv': _HOST, 'domip': _HOST, 'domadmin': _GROUP}
+CREATE_FIELDS = {'NFS': 'rootname rootid groupname groupid', 'ISCSI': 'portalport initiators', 'CIFSdom': 'domname domsrv domip domadmin', 'CIFS': 'groups', 'HOME': 'groups'}
+
+def field_refusal(data, fields):
+ for key in fields.split():
+  if key in data and not re.fullmatch(FIELD_FORM[key], str(data[key])):
+   return {'response': 'error', 'error': 'badfield', 'field': key, 'message': 'not a valid value for '+key+': nothing changed'}
+ for key in data:
+  if key != 'initiators' and re.search(r'[\x00-\x1f\x7f]', str(data[key])):
+   return {'response': 'error', 'error': 'badfield', 'field': key, 'message': 'a control character in '+key+': nothing changed'}
+ return None
+
 def script_type(vtype):
  # type of a volume -> the VolumeChange/VolumeDelete script that serves it: a domain share is 'CIFSdom' or 'CIFS_<domain>', a home 'HOMEE'
  vtype = str(vtype)
@@ -2567,6 +2595,12 @@ def volumeconfig_apply(data):
  volname, voltype, refusal = volume_named(data.get('volume'), data.get('type'))
  if refusal:
   return refusal
+ refusal = field_refusal(dict(data, groups=data.get('groups') or 'NoGroup'), 'groups Subnet statusmount portalport')
+ inis = [ x for x in re.split(r'[\s,]+', str(data.get('initiators', ''))) if x ]
+ if inis and not refusal:
+  refusal = field_refusal({'initiators': ','.join(inis)}, 'initiators')
+ if refusal:
+  return dict(refusal, volume=volname, changestatus='refused')
  data['volume'], data['type'] = volname, voltype
  volume = allinfo['volumes'][data['volume']]
  # QSD5.317: an explicit quota is validated here and passed to VolumeChange<type> as $4; without one $4 is 'keep' (no change).
@@ -2672,9 +2706,10 @@ def volumeconfig_apply(data):
    data['groups'] = 'NoGroup'
   if 'groups' in data:
    data['groups'] = only_everyone(data['groups'])
-  for ele in data:
-   if ele not in ('name', 'pool', 'host', 'prot'):     # QSD5.344: which volume it is does not come from the request
-    volume[ele] = data[ele] 
+  # QSD5.344: only what a change may set: name, pool and host of the request reached another volume, its token stayed in the record
+  for ele in ('groups', 'ipaddress', 'Subnet', 'statusmount', 'user'):
+   if ele in data:
+    volume[ele] = data[ele]
   datastr = volume['pool']+' '+volume['name']+' '+newquota+' '+volume['groups']+' '+volume['ipaddress']+' '+str(volume['Subnet'])+' '+volume['statusmount']+' '+volume['host']+' '+volume['user']
   print('33333333333333333333333333333333333333333333333#############################')
   print('volume',volume)
