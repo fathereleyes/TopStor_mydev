@@ -15,7 +15,7 @@ import Hostsconfig
 from Hostconfig import config, ntp_refusal
 from allphysicalinfo import getall, initallphy
 from uservalid import check_new_user_coded, logname
-from UnixChkUser import setlogin
+from UnixChkUser import setlogin, valid_token
 import sqlite3
 from etcdget2 import etcdgetjson
 from etcdgetlocalpy import etcdget  as get
@@ -154,7 +154,8 @@ def has_privilege(priv, user):
                 return True
         try:
                 info = str(get('usersinfo/'+str(user))[0])
-                return re.search(r'(^|/)'+re.escape(str(priv))+r'-true(/|$)', info) is not None
+                # QSD5.344: only the flag fields count (<uid>:<gid>:/<pool>/<user>/<size>/<flags...>): a user NAMED '<priv>-true' has nothing
+                return str(priv)+'-true' in info.split('/')[4:]
         except Exception:
                 return False
 
@@ -320,6 +321,36 @@ def apikey_sync(name):
 def apikey_put(name, rec):
  put(leaderip, 'apikeys/'+name, _apikey_value(rec))
 
+# ---------------------------------------------------------------------------------------------------------------------------
+# Login sessions.  etcd: login/<user> = <token>/<expiry>, token = 32 hex characters (UnixChkUser.setlogin).
+# QSD5.344: the record was looked up and deleted with a filtered etcd read, which takes every record whose key or value CONTAINS
+# the text: a user name or one character passed as a token.  Now only the whole token of exactly one record counts.
+def login_record(token, rows=None):
+ # (user, expiry) of the one login/<user> record that holds exactly this token, else None
+ if not valid_token(token):
+  return None
+ found = []
+ for row in (get('login/', '--prefix') if rows is None else rows):
+  if not isinstance(row, (tuple, list)) or len(row) != 2:
+   continue
+  key, val = str(row[0]).split('/'), str(row[1]).split('/')
+  if len(key) != 2 or key[0] != 'login' or not key[1] or len(val) != 2 or not re.fullmatch('[0-9]{1,12}', val[1]):
+   continue
+  if _hmac.compare_digest(val[0].encode('utf-8', 'replace'), token.encode()):
+   found.append((key[1], int(val[1])))
+ return found[0] if len(found) == 1 else None
+
+def login_forget(token):
+ # ends the session: this process, and the exact key login/<user> (this node's etcd and the leader's, where setlogin writes it)
+ loggedusers.pop(token, None)
+ for etcd in ('etcd', leaderip):
+  try:
+   rec = login_record(token, None if etcd == 'etcd' else _getleader(etcd, 'login/', '--prefix'))
+   if rec:
+    subprocess.run(['etcdctl', '--endpoints=http://'+etcd+':2379', 'del', 'login/'+rec[0]], stdout=subprocess.PIPE, timeout=20)
+  except Exception:
+   print('login_forget: no answer from the etcd at', etcd)
+
 def apikey_clientip():
  try:
   return request.remote_addr or '-'
@@ -347,6 +378,14 @@ def apikey_refused(ip, name, why):
  if len(fails) >= APIKEY_FAIL_MAX:
   _apikey_locked[ip] = now+APIKEY_LOCKOUT
  return {'response': 'baduser'}
+
+def apikey_good(token):
+ # True when token is an active key (reads only: a failure is not counted here)
+ parts = str(token).split('.', 2)
+ if len(parts) != 3 or parts[0] != 'qsk' or not APIKEY_NAME_RE.match(parts[1]) or len(parts[2]) < 32:
+  return False
+ rec = apikeys_all().get(parts[1])
+ return bool(rec) and _hmac.compare_digest(_apikey_hash(rec['salt'], parts[2]), rec['hash']) and rec['status'] == 'active'
 
 def apikey_authenticate(data):
  # returns (None, data prepared) when the key is good, else (reply, None)
@@ -434,6 +473,7 @@ def login_required(f):
    if isinstance(data[dat], str):
     data[dat] = data[dat].replace(' ','')
   data['response'] = 'baduser'
+  data.pop('keyaccess', None)     # set by apikey_authenticate only, never by the caller
   if 'token' not in data or not data['token']:
    return jsonify({'response': 'baduser'}), 200
   if str(data.get('token', '')).startswith('qsk.'):
@@ -473,17 +513,42 @@ CHAP_ENC = 'chapE_'
 _CHAP_CHARS = re.compile(r'^[A-Za-z0-9._:@-]+$')
 _CHAP_KEY = '#skMe22chap'
 _SECRET_KEYS = ('chappas', 'token', 'dompass', 'password', 'pass', 'newpass', 'oldpass')
-_SECRET_RE = re.compile(r'((?:chappas|dompass|[A-Za-z]*pass(?:word)?|token)=)[^&\s"\']+', re.I)
+_SECRET_RE = re.compile(r'((?:chappas|dompass|[A-Za-z]*pass(?:word)?|phrase|token)=)[^&\s"\']+', re.I)
+# QSD5.344: secrets that are no key=value: a login record's token, an API key, a stored password, the arguments of encthis/decthis
+_SECRET_TEXT = [(re.compile(r'\b[0-9a-f]{32}(?=/[0-9]{9,})'), '***'), (re.compile(r'(qsk\.[A-Za-z][A-Za-z0-9_-]{2,31}\.)[A-Za-z0-9_-]+'), r'\1***'),
+                (re.compile(r'(usershash(?:adm)?/\S+ )\S+'), r'\1***'), (re.compile(r'((?:enc|dec)this\.sh \S+ )\S+'), r'\1***')]
 
 def mask_secrets(text):
  # masks key=value secrets in a URL / command text and the encrypted CHAP form
  text = _SECRET_RE.sub(r'\1***', str(text))
+ for pat, new in _SECRET_TEXT:
+  text = pat.sub(new, text)
  return re.sub(CHAP_ENC+r'[A-Za-z0-9_=-]+', CHAP_ENC+'***', text)
+
+def _secret_key(k):
+ return k.lower() in _SECRET_KEYS or 'pass' in k.lower() or 'phrase' in k.lower()
+
+def hide(text, data=None):
+ # QSD5.344: mask_secrets, and the secret values of the running request (and of data) wherever they stand in the text
+ text = mask_secrets(text)
+ vals = set()
+ try:
+  pairs = list(dict(data or {}).items())
+  if flask.has_request_context():
+   pairs += [(k, v) for k in request.values for v in request.values.getlist(k)]
+  for k, v in pairs:
+   if v and isinstance(v, str) and _secret_key(k):
+    vals.update((v, v.replace(' ', ''), repr(v)[1:-1]))
+ except Exception:
+  return '<not shown>'
+ for v in sorted(vals-{''}, key=len, reverse=True):
+  text = text.replace(v, '***')
+ return text
 
 def masked(data):
  # a printable copy of a request dict with the secrets masked
  try:
-  return {k: ('***' if (k.lower() in _SECRET_KEYS or 'pass' in k.lower()) else v) for k, v in dict(data).items()}
+  return {k: ('***' if _secret_key(k) else v) for k, v in dict(data).items()}
  except Exception:
   return '<request>'
 
@@ -536,10 +601,10 @@ def record_command(data, endpoint, method, commands=None):
   for k in data:
    if k in excluded:
     continue
-   if 'pass' in k.lower():
+   if _secret_key(k):
     continue
    params[k] = data[k]
-  commands = [mask_secrets(c) for c in (commands or [])]
+  commands = [hide(c, data) for c in (commands or [])]
   entry = {
    'date': datetime.now().strftime('%m/%d/%Y'),
    'time': datetime.now().strftime('%H:%M:%S'),
@@ -580,7 +645,7 @@ def get_command_log(user=None, limit=200):
   # QSD5.323 (test 653): entries written before the fix may hold a CHAP secret: never in the answer
   try:
    if isinstance(entry.get('params'), dict):
-    entry['params'] = {k: v for k, v in entry['params'].items() if k != 'chappas' and 'pass' not in k.lower()}
+    entry['params'] = {k: v for k, v in entry['params'].items() if not _secret_key(k)}
    entry['commands'] = [mask_secrets(c) for c in entry.get('commands') or []]
   except Exception:
    pass
@@ -622,15 +687,19 @@ _DEBOUNCE_IGNORE_ARGS = {'token', 'nodebounce', 'timestamp', 'time', 'ts', 't', 
 _debounce_tbl = {}               # key -> ['inflight'|'done', time]  (done: expiry time)
 _debounce_lock = threading.Lock()
 
+def _tokenid(token):      # stands for a token in the table and in the log line
+    return _hashlib.sha256(token.encode('utf-8', 'replace')).hexdigest()[:12]
+
 def _debounce_key():
     token = str(request.values.get('token', ''))
     if token.startswith('qsk.'):
-        who = 'key:'+token.split('.')[1] if len(token.split('.')) > 1 else token
+        name = token.split('.')[1]
+        who = 'key:'+(name if APIKEY_NAME_RE.match(name) and token.count('.') > 1 else '-')+':'+_tokenid(token)
     else:
         try:
             who = 'user:'+str(loggedusers[token]['user'])
         except Exception:
-            who = 'tok:'+token
+            who = 'tok:'+_tokenid(token)
     items = []
     for k in sorted(request.values.keys()):
         if k in _DEBOUNCE_IGNORE_ARGS:
@@ -776,9 +845,9 @@ def _err(msg, **kw):
     return jsonify(d)
 
 def _token_ok(token):
-    if token.startswith('qsk.'):
-        return True
     try:
+        if token.startswith('qsk.'):     # QSD5.344: the prefix alone counted as a login here
+            return _apikey_locked.get(apikey_clientip(), 0) <= timestamp() and apikey_good(token)
         return token in loggedusers and loggedusers[token]['timestamp'] > timestamp()
     except Exception:
         return False
@@ -856,7 +925,7 @@ def safety_net(exc):
                 415: 'unsupported content type'}
         return _err(msgs.get(exc.code, 'request refused')), (exc.code if exc.code in msgs else 400)
     try:
-        print('Unhandled exception in', request.method, request.path, '\n', traceback.format_exc())
+        print('Unhandled exception in', request.method, request.path, '\n', hide(traceback.format_exc()))
     except Exception:
         pass
     if isinstance(exc, KeyError):
@@ -983,7 +1052,7 @@ def uploadUsers(data):
       filename =  uploaded_file.filename.replace(' ', '')
       filePath = os.path.join(dirPath, filename)
       uploaded_file.save(filePath)
-      cmdline = 'python /TopStor/UsersMassAddition.py '+ leaderip +' '+ data['user'] + ' ' + myhost + ' ' + filePath + ' '+ data['token']
+      cmdline = 'python /TopStor/UsersMassAddition.py '+ leaderip +' '+ data['user'] + ' ' + myhost + ' ' + filePath
       postchange(cmdline)
       logmsg.sendlog('Unlin1025', 'info', data["user"])
       return {"data":data}
@@ -1006,8 +1075,8 @@ def postchange(cmndstring,host='leader'):
     except:
         return 'host is not ready'
  with open('/TopStordata/tempdata','a') as f:
-  f.write(mask_secrets(str((ownerip, str(msg),'recvreply',myhost)))+'\n')
- sendhost(ownerip, str(msg),'recvreply',myhost)
+  f.write(hide(str((ownerip, str(msg),'recvreply',myhost)))+'\n')
+ sendhost(ownerip, str(msg),'recvreply',myhost,logreq=hide(str(msg)))
  return 'queued'
 
 def dict_factory(cursor, row):
@@ -2142,8 +2211,8 @@ def volumesnapshotscreate(data):
  else:
    datastr += data['receiver']
  print('#############################')
- print(data)
- print(datastr)
+ print(masked(data))
+ print(hide(datastr))
  print('###########################')
  cmndstring = '/TopStor/SnapshotCreate'+datastr+' '+data['user']
  postchange(cmndstring,data['owner'])
@@ -2262,7 +2331,7 @@ def volumecreate(data):
  with open('/TopStordata/volcreate','a') as f:
     f.write(str(masked(data))+'\n'+'owner '+str(data['owner'])+'\n')
  print(masked(data))
- print(mask_secrets(datastr))
+ print(hide(datastr))
  print('###########################')
  if 'ISCSI' not in data['type']:
   # data efficiency of the new volume: both on unless the request says off (the scripts read these two words anywhere on the line)
@@ -2282,35 +2351,35 @@ def volumecreate(data):
 
 def getlogin(token):
  global leaderip
- logindata = get('login',token)[0]
- if logindata == '_1':
+ rec = login_record(token)
+ if rec is None:
   refused_row('Lognno0','warning')
-  return {'response':'baduser'}
- oldtimestamp = logindata[1].split('/')[1]
- user = logindata[0].split('/')[1]
- if int(oldtimestamp) < int(timestamp()):
-  dels('login',token)
-  loggedusers.pop(token, None)
+  return 'baduser'
+ user, expiry = rec
+ if expiry < int(timestamp()):
+  login_forget(token)
   refused_row('Lognsa0','warning',user)
-  print('isssss######ss##########33','baduser')
   return 'baduser'
  userdict, token = setlogin(leaderip, myhost,user,'!',token) 
  if token == 0:
   refused_row('Lognsa0','warning',user)
   return 'baduser'
-  print('#################33','baduser')
-   
-  return 'baduser'
  loggedusers[token] = userdict.copy()
- print('iamokkkkkkkkkkkkkkkkkk')
  return user 
 
 @app.route('/api/v1/logout', methods=['GET','POST'])
 def logout():
  global leaderip
  data = request.args.to_dict()
- dels('login',data['token'])
- loggedusers.pop(data['token'], None)
+ token = str(data.get('token', ''))
+ if token.startswith('qsk.'):
+  return {'response': 'error', 'message': 'not allowed for an API key'}
+ # QSD5.344: only the session of this very token, and only while it is valid
+ now = int(timestamp())
+ rec = login_record(token)
+ if not (token in loggedusers and loggedusers[token]['timestamp'] > now) and not (rec and rec[1] >= now):
+  return {'response': 'baduser'}
+ login_forget(token)
  return data
 
 @app.route('/api/v1/login/test', methods=['GET','POST'])
@@ -2324,16 +2393,11 @@ def testlogin():
 @app.route('/api/v1/login', methods=['GET','POST'])
 def login():
  data = request.args.to_dict()
- print('#######################')
- print(data)
- print('#######################')
  userdict, token = setlogin(leaderip,myhost, data['user'],data['pass'])
  if token != 0:
   loggedusers[token] = userdict.copy()
   logmsg.sendlog('Lognsu0','info','system',data['user'])
-  print('login okkkkkkk',loggedusers)
  else:
-  print('login faileddddddddddddddddddd')
   refused_row('Lognfa0','error',re.sub('[^A-Za-z0-9_.-]','.',data['user'])[:32])
   token = 'baduser'
  return jsonify({'token':token})
@@ -2647,7 +2711,7 @@ def changepass(data):
   return {'response': 'baduser'}
  data['user'] = data['response']
  print('#############################')
- print(data)
+ print(masked(data))
  print('###########################')
  config(leader, leaderip,myhost, data)
  return data
@@ -2726,7 +2790,7 @@ def hostconfig(data):
   datastr += ele+'='+data[ele]+' '
  datastr = datastr[:-1]
  print('#############################')
- print(data)
+ print(masked(data))
  print('###########################')
 
  if 'discovered' in data:
@@ -2832,7 +2896,7 @@ def volumesnapshotrol(data):
 # z= cmndstring.split(' ')
 # msg={'req': 'Pumpthis', 'reply':z}
  print('##################################')
- print(data)
+ print(masked(data))
  print('################################333')
 # sendhost(ownerip, str(msg),'recvreply',myhost)
         		 
@@ -2874,7 +2938,7 @@ def volumesnapshotdel(data):
 # z= cmndstring.split(' ')
 # msg={'req': 'Pumpthis', 'reply':z}
  print('##################################')
- print(data)
+ print(masked(data))
  print('################################333')
 # sendhost(ownerip, str(msg),'recvreply',myhost)
         		 
@@ -2894,7 +2958,7 @@ def volumeactive(data):
  cmndstring = "/TopStor/Volumeactive.py "+leaderip+" "+myhost+" "+pool+" "+data['name']+" "+prot+" "+data['active']+" "+data['user']
  postchange(cmndstring,data['owner'])
  print('##################################')
- print('volumeactive',cmndstring)
+ print('volumeactive',hide(cmndstring))
  print('##################################')
 # z= cmndstring.split(' ')
 # msg={'req': 'Pumpthis', 'reply':z}
@@ -2924,7 +2988,7 @@ def volumedel(data):
 # z= cmndstring.split(' ')
 # msg={'req': 'Pumpthis', 'reply':z}
  print('##################################')
- print(data)
+ print(masked(data))
  print('################################333')
 # sendhost(ownerip, str(msg),'recvreply',myhost)
         		 
@@ -3098,7 +3162,7 @@ def AddPartner(data):
   return 'select another port'
 
  print('##########################33333')
- print(data)
+ print(masked(data))
  print('##########################33333')
  cmdstring = '/TopStor/PartnerAdd.py '+data['ip']+' '+data['alias']+' '+data['type']+' '+data['port']+' '+data['pass']+' '+data['user'] + ' init'
  postchange(cmdstring)
@@ -3206,7 +3270,7 @@ def UnixAddUser(data):
  cmndstring = '/TopStor/UnixAddUser '+leaderip+' '+data.get('name')+' '+pool+' groups'+groupstr+' ' \
      +data.get('Password')+' '+str(data.get('Volsize') or '1')+'G '+data.get('HomeAddress')+' '+data.get('HomeSubnet')+' hoststub'+' '+data['user']
  print('*************************************************************************')
- print(cmndstring)
+ print(hide(cmndstring))
  print('*************************************************************************')
  postchange(cmndstring)
  data['adduser'] = 'accepted'

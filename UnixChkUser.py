@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import sys
+import sys, re
 from time import time as timestamp
 from secrets import token_hex
 from etcdgetpy import etcdget as get
@@ -7,11 +7,19 @@ from etcdput import etcdput as put
 from time import time as timestamp
 import subprocess
 
+def valid_token(token):
+ # a login token as token_hex(16) below makes it: 32 hex characters, nothing else
+ return isinstance(token, str) and re.fullmatch('[0-9a-f]{32}', token) is not None
+
 def setlogin(leaderip,myhost, user,passw,token=0):
- 
- with open('/TopStordata/chkuser','w') as f:
-  f.write(" ".join([leaderip,myhost, user,passw,str(token),'\n']))
- if len(str(token)) < 2:
+ # no token: a login, passw is checked and a new token made.  With a token: a renewal, WITHOUT a password check: the caller has
+ # found this token in login/<user> or in its own table of sessions.  QSD5.344: any other text is refused (2 characters were
+ # enough), an empty password never matches, and neither the password nor the token is written to a file or printed.
+ if str(token) != '0' and not valid_token(token):
+  return ({},0)
+ if str(token) == '0':
+  if not passw:
+   return ({},0)
   oldpass = str(get(leaderip, 'usershash/'+user)[0])
   if len(oldpass) < 3:
       return({},0)
@@ -30,7 +38,6 @@ def setlogin(leaderip,myhost, user,passw,token=0):
  stamp = int(timestamp() + 3600)
  put(leaderip, 'login/'+user,token+'/'+str(stamp))
  userdict = {'user':user, 'timestamp':stamp}
- print(userdict,token)
  return (userdict, token)
  
 

@@ -2,10 +2,11 @@
 import pika, re
 from ast import literal_eval as mtuple
 
-def sendhost(host, req, que, frmhst, port=5672):
+def sendhost(host, req, que, frmhst, port=5672, logreq=None):
+ # QSD5.344: logreq = the text for the dump file instead of req (the API passes the command with its secrets masked)
  with open('/root/sendhostparam','a') as f:
   # QSD5.323 (test 653): the encrypted CHAP form is not written to the dump
-  f.write(host+' '+re.sub(r'chapE_[A-Za-z0-9_=-]+', 'chapE_***', str(req))+' '+str(que)+' '+str(frmhst)+'\n')
+  f.write(host+' '+re.sub(r'chapE_[A-Za-z0-9_=-]+', 'chapE_***', str(req if logreq is None else logreq))+' '+str(que)+' '+str(frmhst)+'\n')
 # Check if the file needs to be pruned
  with open('/root/sendhostparam', 'r') as f:
         lines = f.readlines()

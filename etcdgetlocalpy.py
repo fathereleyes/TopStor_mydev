@@ -42,7 +42,8 @@ def etcdget(key, prefix=''):
      z.append('_1')
  except:
   z.append('_1')
- print(z)
+ if not str(key).startswith(('login', 'usershash', 'Partner')):      # QSD5.344: these values hold tokens, passwords, phrases
+  print(z)
  return z
 if __name__=='__main__':
  etcdget(*sys.argv[1:])

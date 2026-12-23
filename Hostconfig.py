@@ -31,19 +31,23 @@ def ntp_refusal(value):
   return ''
  return 'not a valid host name'
 
+def nosecrets(arglist):
+ # QSD5.344: the copy for the queue list and the debug file: no password, no session token
+ return {k: ('***' if 'pass' in k.lower() or k == 'token' else v) for k, v in arglist.items()}
+
 def config(leader, leaderip, myhost, *bargs):
  arglist = bargs[0]
  initqueue(leaderip, myhost)
  logmsg.initlog(leaderip, myhost)
  #arglist = {'ipaddr': '10.11.11.123', 'ipaddrsubnet': '24', 'id': '0', 'user': 'admin', 'name': 'dhcp32502'}
- queuethis('Hostconfig','running',arglist)
+ queuethis('Hostconfig','running',nosecrets(arglist))
  enpdev='enp0s8'
  needreboot=False
  for key in arglist:
   if arglist[key] == -1:
    arglist[key] = '-1'
  with open('/TopStordata/Hostconfig','w') as f:
-  f.write(str(arglist)+'\n')
+  f.write(str(nosecrets(arglist))+'\n')
  stampi = str(stamp())
  ######### managing port bonds ###############
  if any(key in arglist for key in ['nmports', 'cmports', 'dports', 'iports']):
@@ -270,7 +274,7 @@ def config(leader, leaderip, myhost, *bargs):
     pass
   queuethis('Hostconfig_ip','finish',arglist['user'])
 ######################################
- queuethis('Hostconfig','finish',arglist)
+ queuethis('Hostconfig','finish',nosecrets(arglist))
  return 1
 
 

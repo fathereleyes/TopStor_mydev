@@ -26,7 +26,8 @@ def etcdgetjson(etcd, key,prefix=''):
      hosts=[x for x in hosts if prefix in str(x)]
    #return str(hosts).replace('"','').replace("'",'"')
    #print(hosts)
-   print(hosts)
+   if not str(key).startswith(('login', 'usershash', 'Partner')):      # QSD5.344: these values hold tokens, passwords, phrases
+    print(hosts)
    return hosts
    
   else:
