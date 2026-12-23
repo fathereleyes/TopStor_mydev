@@ -2518,23 +2518,45 @@ def quota_parse(value):
   return None, 'quota must be larger than 0'
  return q, gb
 
+def script_type(vtype):
+ # type of a volume -> the VolumeChange/VolumeDelete script that serves it: a domain share is 'CIFSdom' or 'CIFS_<domain>', a home 'HOMEE'
+ vtype = str(vtype)
+ return 'CIFS' if vtype.startswith(('CIFSdom', 'CIFS_')) else 'HOME' if vtype == 'HOMEE' else vtype
+
+def volume_named(name, vtype):
+ # QSD5.344: (volume, script type, None) of the volume with exactly this name and of this type, else (None, None, refusal).  The first
+ # volume with the text in its name was taken, and the type of the request was believed: a user with CIFS only could delete an NFS
+ # volume.  The short name (without the _<id> that VolumeCreate* adds) counts when exactly one volume has it
+ name, vols = str(name), allinfo.get('volumes', {})
+ found = [name] if name in vols else [ v for v in vols if re.sub(r'_[0-9]+$', '', v) == name ]
+ if len(found) == 1 and script_type(vols[found[0]].get('prot')) == script_type(vtype):
+  return found[0], script_type(vtype), None
+ if not found:
+  err, why = 'novolume', 'there is no volume '+name
+ elif len(found) > 1:
+  err, why = 'ambiguous', 'more than one volume is called '+name+', use the full name'
+ else:
+  err, why = 'wrongtype', found[0]+' is not a '+str(vtype)+' volume'
+ return None, None, {'response': 'error', 'error': err, 'volume': name, 'message': why+': nothing changed'}
+
 @app.route('/api/v1/volumes/config', methods=['GET','POST'])
 @login_required
 @audit_command
 def volumeconfig(data):
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
- return volumeconfig_apply(data)
+ # ISCSI has its own refusal below
+ refusal = None if data['type'] == 'ISCSI' else no_privilege(script_type(data['type']), data)
+ return refusal or volumeconfig_apply(data)
 
 # the body of volumes/config; users/userhomechange (QSD5.324) calls it too, with a clean request for the user's HOME volume
 def volumeconfig_apply(data):
  global allinfo, myhost
  getalltime()
- if data.get('volume') not in allinfo.get('volumes', {}):
-  for v in allinfo.get('volumes', {}):
-   if data.get('volume') in v:
-    data['volume'] = v
-    break
+ volname, voltype, refusal = volume_named(data.get('volume'), data.get('type'))
+ if refusal:
+  return refusal
+ data['volume'], data['type'] = volname, voltype
  volume = allinfo['volumes'][data['volume']]
  # QSD5.317: an explicit quota is validated here and passed to VolumeChange<type> as $4; without one $4 is 'keep' (no change).
  # It is never copied onto the cached volume record (that holds the applied quota in GB, read from zfs).
@@ -2640,7 +2662,8 @@ def volumeconfig_apply(data):
   if 'groups' in data:
    data['groups'] = only_everyone(data['groups'])
   for ele in data:
-   volume[ele] = data[ele] 
+   if ele not in ('name', 'pool', 'host', 'prot'):     # QSD5.344: which volume it is does not come from the request
+    volume[ele] = data[ele] 
   datastr = volume['pool']+' '+volume['name']+' '+newquota+' '+volume['groups']+' '+volume['ipaddress']+' '+str(volume['Subnet'])+' '+volume['statusmount']+' '+volume['host']+' '+volume['user']
   print('33333333333333333333333333333333333333333333333#############################')
   print('volume',volume)
@@ -3063,12 +3086,14 @@ def volumedel(data):
  global allinfo, myhost
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
+ refusal = no_privilege(script_type(data['type']), data)
+ if refusal:
+  return refusal
  getalltime()
- if data.get('name') not in allinfo.get('volumes', {}):
-  for v in allinfo.get('volumes', {}):
-   if data.get('name') in v:
-    data['name'] = v
-    break
+ volname, voltype, refusal = volume_named(data.get('name'), data.get('type'))
+ if refusal:
+  return refusal
+ data['name'], data['type'] = volname, voltype
  pool = allinfo['volumes'][data['name']]['pool']
  data['owner'] = allinfo['volumes'][data['name']]['host']
  ownerip = allinfo['hosts'][data['owner']]['ipaddress']
