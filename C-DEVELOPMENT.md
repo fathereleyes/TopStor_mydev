@@ -5024,7 +5024,7 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   still refused it, a node that takes over would not have. A disk with a GPT table and no partition is read again (`blockdev --rereadpt`, once
   per disk) and is not used while that fails.
 * **Verified live:** two crossed links on the leader; repaired, both legs back within 1 minute. Two unread tables on the member: read again, the
-  disks are no longer listed as free. Offline 14/14 and 10/10.
+  disks are no longer listed as free; at the next start of the member it happened again and was repaired without help. Offline 14/14 and 10/10.
 
 ## 144. A leader with writes under way took 13 minutes to shut down, and nobody took over meanwhile - `QSD5.344` (2026-12-23) `C`
 * **Cause:** every leg of a pool, the node's own disks too, is an iSCSI disk. At a shutdown `iscsi-shutdown.service` logs out of all targets. systemd
@@ -5043,3 +5043,5 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Offline cases:** 19/19 with stand-ins for zpool, docker and the disks (busy, hanging, SUSPENDED, dead leg, loops alive).
 * **Verified live:** leader stopped under an NFS write load, before and after: power-off after 13 min 16 s and 38 s, longest write gap 983 s and 238 s
   (first pool imported 90 s after the power-off, then the NFS grace period of the new server).
+* **Test 681 locally on this code (2026-12-23, node2 = follower stopped):** power-off 26 s after the request (`no pool is imported here`), 0 of 851
+  API samples failed until the end of the test, longest NFS gap 1.3 s, all pools balanced 3 min 46 s after the start of the node.
