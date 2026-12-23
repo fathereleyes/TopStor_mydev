@@ -4922,3 +4922,28 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Offline cases:** 130/130 (24 bad tokens, 10 bad logouts, reload, restart, renewal, expiry, two users, API keys, privileges, traces;
   etcd by HTTP and by etcdctl; old against new), `privthis.sh` 12/12, the 83 of section 137 again. Python 3.9 syntax.
 * **Verified live:** open.
+
+## 139. Anyone could set any password, sessions outlived a password change and a deletion, NFS tenant users without a check - `QSD5.344` (2026-12-23) `C`
+* **Password change (`fapi.py` `changepass`):** no privilege check, and the whole request went to `Hostconfig.config()`, so extra
+  parameters changed alias, NTP, gateway and more. Now: the own password always; another user's with `Box_Users`; admin's only by
+  admin/system (the maintainer's `qcv-merged-20261123` lets `Box_Users` change it too; ours is stricter). Only user, username
+  and password go on. The answer no longer repeats the request; `error` is `noprivilege`, `nouser` or `badpassword`.
+  `hosts/config` ignores `password` (with the privilege `Error` it set admin's).
+* **A user's own change on the nodes (`UnixChangePass`):** it asked for `Box_Users` for the own password too. The login password in
+  etcd was changed, the unix and CIFS password was not, and by the code the sync request then stays pending on every node. Now
+  the user himself is accepted.
+* **Old password:** not asked for; the web page does not send it.
+* **Sessions (`end_sessions`):** a password change ends all sessions of that user but the one that made it (when a newer login had
+  replaced its record, a page reload asks for a login, as before). `users/userdel` ends all at once. A user deleted in another way
+  (script, sync) is found by `user_gone`: one read of `users*` per user and 10 s; without admin's record in the answer nobody is
+  logged out. `login/<user>` goes by its exact key; `UnixDelUser` (every node) and `UnixChangePass` (members) remove a copy left from
+  an earlier lead. No internal program logs in to the API. On a replication receiver a password that follows the sender ends no session.
+* **`users/userdel`:** needs `Box_Users` before anything is queued; `UnixDelUser` checked it, the tenant path did not.
+* **NFS tenant users (`tenant_volume`):** `tenant/adduser` and the tenant paths of `userchange` and `userdel` need `Box_Users`, and take
+  the volume with exactly this name (`ten1` could find `ten10`); else `notnfs`.
+* **Not changed:** the web page shows no refusal of a password change (the Users page is hidden without `Box_Users`). Other routes:
+  most checks are in the scripts only, some routes have none (audit in the QC round files).
+* **Offline cases:** 138/138 (15 role pairs, old against new, extra parameters, names that are parts of others, two browsers,
+  deletion, etcd silent, API keys, tenants), `UnixChangePass`/`UnixDelUser` 13/13; sections 137 and 138 again 83/83, 130/130, 12/12.
+  Python 3.9 syntax.
+* **Verified live:** open.
