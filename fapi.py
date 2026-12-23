@@ -32,7 +32,7 @@ from raid10 import selectraid10
 from raid5060 import selectraid50, selectraid60, raidwidthof
 from secrets import token_hex
 from time import time as timestamp
-import logmsg
+import logmsg, refusedlog
 from collectNodeConfig import getConfig, downloadConfig
 import zipfile, io
 from time import sleep
@@ -326,6 +326,12 @@ def apikey_clientip():
  except Exception:
   return '-'
 
+def refused_row(code, level, user=''):
+ # QSD5.344: the log row of a refused call, limited (refusedlog.py); the refused token itself is never logged
+ who = refusedlog.due(code, apikey_clientip(), user)
+ if who:
+  logmsg.sendlog(code, level, 'system', who)
+
 def apikey_refused(ip, name, why):
  now = timestamp()
  fails = [t for t in _apikey_fails.get(ip, []) if t > now-APIKEY_FAIL_WINDOW]
@@ -351,7 +357,8 @@ def apikey_authenticate(data):
  token = str(data.get('token', ''))
  parts = token.split('.', 2)
  if len(parts) != 3 or parts[0] != 'qsk' or not APIKEY_NAME_RE.match(parts[1]) or len(parts[2]) < 32:
-  return apikey_refused(ip, parts[1] if len(parts) > 1 else '-', 'malformed'), None
+  # only a well formed name is logged: in a malformed key the second part may be the secret
+  return apikey_refused(ip, parts[1] if len(parts) == 3 and APIKEY_NAME_RE.match(parts[1]) else '-', 'malformed'), None
  name, secret = parts[1], parts[2]
  rec = apikeys_all().get(name)
  if not rec:
@@ -441,13 +448,13 @@ def login_required(f):
     return f(data)
    else:
     try:
-        logmsg.sendlog('Lognsa0','warning','system',loggedusers[data['token']]['user'])
+        refused_row('Lognsa0','warning',loggedusers[data['token']]['user'])
         return f({'response':'baduser'})
     except:
         return f({'response':'baduser'})
   else:
    try:
-    logmsg.sendlog('Lognno0','warning','system1',data['token'])
+    refused_row('Lognno0','warning')
     return f({'response':'baduser'})
    except:
     return f({'response':'baduser'})
@@ -2277,19 +2284,19 @@ def getlogin(token):
  global leaderip
  logindata = get('login',token)[0]
  if logindata == '_1':
-  logmsg.sendlog('Lognno0','warning','system2',token)
+  refused_row('Lognno0','warning')
   return {'response':'baduser'}
  oldtimestamp = logindata[1].split('/')[1]
  user = logindata[0].split('/')[1]
  if int(oldtimestamp) < int(timestamp()):
   dels('login',token)
   loggedusers.pop(token, None)
-  logmsg.sendlog('Lognsa0','warning','system',user)
+  refused_row('Lognsa0','warning',user)
   print('isssss######ss##########33','baduser')
   return 'baduser'
  userdict, token = setlogin(leaderip, myhost,user,'!',token) 
  if token == 0:
-  logmsg.sendlog('Lognsa0','warning','system',user)
+  refused_row('Lognsa0','warning',user)
   return 'baduser'
   print('#################33','baduser')
    
@@ -2327,7 +2334,7 @@ def login():
   print('login okkkkkkk',loggedusers)
  else:
   print('login faileddddddddddddddddddd')
-  logmsg.sendlog('Lognfa0','error','system',data['user'])
+  refused_row('Lognfa0','error',re.sub('[^A-Za-z0-9_.-]','.',data['user'])[:32])
   token = 'baduser'
  return jsonify({'token':token})
 @app.route('/api/v1/users/usersauth', methods=['GET','POST'])
