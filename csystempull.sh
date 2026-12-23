@@ -166,6 +166,7 @@ fnupdate() {
 		fi
 	fi
 	git reset --hard --quiet
+	[ "$oldhead" != "`git rev-parse HEAD`" ] && codechanged=1
 	if [ "$SPD_CLEAN" = "1" ]; then
 		git clean -fdq
 	fi
@@ -256,6 +257,13 @@ elif csoftware_ready "`docker exec etcdclient /TopStor/etcdgetlocal.py clusterno
 		/TopStor/etcdput.py $myhostip cversion/$myhost $branch-$commit
 	fi
 	/TopStor/myrepopush.sh $branch
+	# QSD5.344: zfsping.py loads the pace code once and kept running the old one after a pull.  The same request as after a
+	# take over: refreshdisown.sh restarts zfsping and the loopers of this node (about 30 s).  The API (fapi.py) and
+	# heartbeat.py are not in its list, they load new code when the node restarts.
+	if [ -n "$codechanged" ]; then
+		echo "  the code changed -- restarting zfsping and the loopers"
+		docker exec etcdclient /TopStor/etcdput.py etcd refreshdisown/$myhost yes
+	fi
 else
 	echo "  the software container is not ready .... skipping the cluster sync"
 	rc=0

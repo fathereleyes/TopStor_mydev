@@ -63,5 +63,8 @@ git show | grep commit
 cd /Test_TopStor
 git show | grep commit
 cd /TopStor
+# QSD5.344: zfsping.py and the loopers of this node load the new code (refreshdisown.sh, as after a take over)
+myhost=`docker exec etcdclient /TopStor/etcdgetlocal.py clusternode`
+docker exec etcdclient /TopStor/etcdput.py etcd refreshdisown/$myhost yes
 echo finished
 docker exec etcdclient /TopStor/logmsg.py FWsu01 info $userreq $branch
