@@ -23,6 +23,8 @@ then
 	if [ $? -ne 0 ];
 	then
  		etcd=$myhostip
+		# QSD5.344: a login record left from the time this node led: it must not open a session after the next take over
+		etcdctl --endpoints=http://$etcd:2379 del login/$username
 	else
  		etcd=$leaderip
  

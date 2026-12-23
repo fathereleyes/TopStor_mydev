@@ -351,6 +351,34 @@ def login_forget(token):
   except Exception:
    print('login_forget: no answer from the etcd at', etcd)
 
+def end_sessions(user, keep=''):
+ # QSD5.344: ends every session of this user but the one with the token 'keep': this process, and the exact key login/<user>
+ for t in [t for t, v in list(loggedusers.items()) if v.get('user') == user and t != keep]:
+  loggedusers.pop(t, None)
+ for etcd in ('etcd', leaderip):
+  try:
+   rows = get('login/', '--prefix') if etcd == 'etcd' else _getleader(etcd, 'login/', '--prefix')
+   if keep and any(len(x) == 2 and x[0] == 'login/'+user and x[1].split('/')[0] == keep for x in rows):
+    continue
+   subprocess.run(['etcdctl', '--endpoints=http://'+etcd+':2379', 'del', 'login/'+user], stdout=subprocess.PIPE, timeout=20)
+  except Exception:
+   print('end_sessions: no answer from the etcd at', etcd)
+
+_userseen = {}                       # user -> time he was last found
+def user_gone(user, every=0):
+ # True when the user was deleted (by the API, a script or a sync).  One read shows both his records and admin's: without admin's
+ # it was no good answer, and nobody is logged out for that.  every: seconds a found user is not looked up again
+ if user in ('admin', 'system') or _userseen.get(user, 0) > timestamp()-every:
+  return False
+ try:
+  keys = {x[0] for x in get('users', '--prefix') if len(x) == 2}
+ except Exception:
+  return False
+ if 'usershash/admin' in keys and 'usersinfo/'+user not in keys and 'usershash/'+user not in keys:
+  return True
+ _userseen[user] = timestamp()
+ return False
+
 def apikey_clientip():
  try:
   return request.remote_addr or '-'
@@ -483,6 +511,9 @@ def login_required(f):
    return f(keydata)
   if data['token'] in loggedusers:
    if loggedusers[data['token']]['timestamp'] > timestamp():
+    if user_gone(loggedusers[data['token']]['user'], 10):
+     end_sessions(loggedusers[data['token']]['user'])
+     return f({'response':'baduser'})
     data['user'] = loggedusers[data['token']]['user']
     data['response'] = data['user'] 
     return f(data)
@@ -2360,6 +2391,9 @@ def getlogin(token):
   login_forget(token)
   refused_row('Lognsa0','warning',user)
   return 'baduser'
+ if user_gone(user):
+  end_sessions(user)
+  return 'baduser'
  userdict, token = setlogin(leaderip, myhost,user,'!',token) 
  if token == 0:
   refused_row('Lognsa0','warning',user)
@@ -2722,6 +2756,7 @@ def changepass(data):
  config(leader, leaderip, myhost, {'user': user, 'username': target, 'password': data['password']})
  if check_password(data['password']):      # config() refused it with the same check and logged it
   return dict(reply, error='badpassword', message='password refused: '+check_password(data['password']))
+ end_sessions(target, data['token'] if target == user else '')     # the session that made the change may stay
  return reply
 
 
@@ -3035,9 +3070,16 @@ def userdel(data):
  global allinfo
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
+ # QSD5.344: UnixDelUser checks this too, but later; ending the sessions, the home folder and the NFS tenant path did not wait for it
+ if not has_privilege('Box_Users', data['user']):
+  logmsg.sendlog('Priv1004','error','system',data['user'])
+  return {'response': data['response'], 'error': 'noprivilege'}
  if data['tenant'] == 'Cluster':
     cmndstring = '/TopStor/UnixDelUser '+leaderip+' '+data.get('name')+' '+data['user']
     postchange(cmndstring)
+    # QSD5.344: his sessions end now (UnixDelUser is only queued; it refuses these three names)
+    if data.get('name') not in ('admin', 'Everyone', 'NoUser'):
+     end_sessions(data['name'])
     # the home folder of the user goes with the user (its dataset is <user>_<id>, protocol HOME)
     if data.get('name') not in ('admin', 'Everyone', 'NoUser'):
      getalltime()

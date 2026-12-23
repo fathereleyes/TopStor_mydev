@@ -89,6 +89,8 @@ then
   fi
   /pace/etcddel.py $etcd users /$username/
   /pace/etcddel.py $etcd usershash/$username
+  # QSD5.344: his login record on this node, by its exact key
+  etcdctl --endpoints=http://$etcd:2379 del login/$username
   echo s$pullsync | grep pull
   if [ $? -ne 0 ];
   then
