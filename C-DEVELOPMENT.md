@@ -4897,7 +4897,10 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   left-over marks = 31 rounds before, 1 now; `hostlost` deletes the leader's report before, keeps it now; 26 checks of a member that
   is paused, booting, stopping, evacuated, leading or in a split cluster. Python 3.9.17 (nodes) and 3.9.2 (API) parse the files.
   The three shell scripts: syntax check only.
-* **Verified live:** open.
+* **Verified live (2026-12-23, two VirtualBox nodes):** 30 refused calls gave one row on both nodes and 5 s "not in sync"; the row after 10 minutes
+  ended with `,4_more` for 4 more calls. Member paused 6 s: not lost, no restart. Paused 40 s: dropped, it asked for its own restart,
+  restarted once, no empty pool list, longest NFS gap 1.5 s; no second restart in the 37 minutes that were watched. `systemcheckout.sh` on the
+  member: `refreshdisown` yes, 1, 0, new `zfsping.py`, each looper once. The legs came back only with sections 142 and 143.
 
 ## 138. A part of a token opened a session, logout deleted other sessions, passwords and tokens in log files - `QSD5.344` (2026-12-23) `C`
 * **Session check (`fapi.py` `getlogin`, `UnixChkUser.py`):** the token was looked up with a filtered etcd read, which returns every
@@ -4921,7 +4924,9 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Not changed:** how passwords are stored and synced; one `login/<user>` record per user (the newest login).
 * **Offline cases:** 130/130 (24 bad tokens, 10 bad logouts, reload, restart, renewal, expiry, two users, API keys, privileges, traces;
   etcd by HTTP and by etcdctl; old against new), `privthis.sh` 12/12, the 83 of section 137 again. Python 3.9 syntax.
-* **Verified live:** open.
+* **Verified live (2026-12-23):** made-up tokens on `login/test` and logout: `baduser`, the `login/` keys unchanged; renewal, own logout, second
+  logout; a key with a wrong last character; a CIFS user could not touch NFS. After a leader change all older tokens were refused.
+  Not run live: iSCSI config and `apikeys/list` by a user without flags.
 
 ## 139. Anyone could set any password, sessions outlived a password change and a deletion, NFS tenant users without a check - `QSD5.344` (2026-12-23) `C`
 * **Password change (`fapi.py` `changepass`):** no privilege check, and the whole request went to `Hostconfig.config()`, so extra
@@ -4946,7 +4951,9 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Offline cases:** 138/138 (15 role pairs, old against new, extra parameters, names that are parts of others, two browsers,
   deletion, etcd silent, API keys, tenants), `UnixChangePass`/`UnixDelUser` 13/13; sections 137 and 138 again 83/83, 130/130, 12/12.
   Python 3.9 syntax.
-* **Verified live:** open.
+* **Verified live (2026-12-23):** own change in sync after 20 s, equal hashes, CIFS login; the role pairs refused or accepted as listed; other sessions
+  ended, also by `UnixDelUser` (2 s); admin's password changed and changed back by the page's call; a password changed right before a
+  leader change worked on the new leader, the old one did not. Not run live: tenant users of a real NFS volume by admin.
 
 ## 140. Uploads could replace product files, nodes/software/disks without a privilege, a volume of another type could be deleted, 30 minutes "not in sync" after admin's password - `QSD5.344` (2026-12-23) `C`
 * **Uploads (`fapi.py` `save_upload`):** `users/uploadUsers` and `software/localFileUpdate` joined the caller's file name to `/TopStordata`:
@@ -4984,4 +4991,50 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
 * **Offline cases:** 279/279 route checks (12 roles on 13 calls, API keys, 25 file names, versions, sources, 36 type/name pairs on both routes, the
   page's own calls give the same command as before), 54/54 sync checks (one and two nodes, old against new); sections 137-139 again
   83/83, 130/130, 138/138, 12/12, 13/13; 367/367 field checks (each volume type, old against new). Python 3.9 syntax.
-* **Verified live:** open.
+* **Verified live (2026-12-23):** all refusals with made-up names, nothing queued; `../../TopStor/<file>` landed in `/TopStordata/uploads`; CIFS, NFS,
+  iSCSI and HOME volumes created, changed and deleted with the page's values, none refused (the page itself was not looked at, a domain
+  volume only offline). Admin's password: in sync after 9-10 s.
+
+## 141. Queued commands were lost behind a long job, the Logs page failed after a user list upload - `QSD5.344` (2026-12-23) `C`
+* **Commands (`topstorrecvreply.py`):** the receiver handles one command at a time and answers no heartbeat meanwhile; rabbit closed the connection
+  ("missed heartbeats") and commands that the API had accepted were gone (two user privileges in the live run). Its connection has no
+  heartbeat now (`heartbeat=0`).
+* **Logs (`getlogs.py`, `logmsg2.sh`):** messages without an argument were replaced by an error row, that row had its columns in another order, and a
+  code that is not in `msgsglobal.txt` ended `info/logs` with an error. Such messages are accepted, the order is right, an unknown code is
+  shown as it is.
+* **Verified live:** own queue, a job longer than the timeout: lost before, received now. `info/logs` answers 100 rows after an upload.
+
+## 142. A pool report under a host name that does not exist kept the pools degraded - `QSD5.344` (2026-12-23) `C`
+* **Cause:** with a full disk `docker exec etcdclient ... clusternode` printed its error text; `putzpool.py` took it for the host name and wrote
+  `hosts/<text>/current`. Nobody renews or deletes that key. `getall` read it first, its old legs counted as in use, and the disks of a returned
+  node were never free: all pools stayed on one leg.
+* **Now:** `putzpool.py` writes no report under a name that is no host name; `allphysicalinfo.py` (both copies) and `selectimport.py` ignore such a
+  key. Decided by the name alone, so a silent etcd cannot empty the pool list.
+* **Not changed:** the key itself stays (`hosts/` and `lists/`); it does no harm any more.
+* **Verified live:** 30 cases on the live reports; the first leg was back 1 minute after the update.
+
+## 143. The partition link of a disk led to another disk - `QSD5.344` (2026-12-23) `C`
+* **Cause:** a node that restarts may give its disks other names, so its LUNs show other disks behind the same `sdX` of the other node. udev renewed
+  `/dev/disk/by-id/scsi-<A>` but not `scsi-<A>-part1`, which then led to disk B. The label of B was read for A and the returned leg was
+  refused for ever; between two legs of the SAME pool the check would have passed, and ZFS opens a disk through this link.
+* **Now (`zfslabels.py` `partlink`):** the link is compared with the disk; when it is wrong udev is asked for both disks (at most once a minute), and
+  while it stays wrong the disk is not used (`foreignreason`, `reattach` in `selectspare.py`). `/root/foreigndisks.log` tells it.
+* **Verified live:** two crossed links on the leader; repaired, both legs back within 1 minute. Offline 14/14.
+
+## 144. A leader with writes under way took 13 minutes to shut down, and nobody took over meanwhile - `QSD5.344` (2026-12-23) `C`
+* **Cause:** every leg of a pool, the node's own disks too, is an iSCSI disk. At a shutdown `iscsi-shutdown.service` logs out of all targets. systemd
+  takes the ZFS mounts for local ones and unmounts them later, in no order to iSCSI. With data still to be written `txg_sync` waits for legs
+  that are gone (`failmode=wait`) and `umount` hangs. The node answers ping all the time, so it is not lost. Seen on the console: umount and
+  `txg_sync` blocked, two umount attempts; the other node had no iSCSI session of it any more. By systemd's limits an attempt takes 90 s, 90 s
+  after SIGTERM and 90 s after SIGKILL (two = 9 min), the final kill round 3 min more; the log of a shutdown is not kept, so this sum is
+  calculated. Without open writes a stop took 20 s; earlier rounds called the 9-13 minutes "slow VirtualBox".
+* **Now (physical flavour):** `docker_setup.sh` starts `topstor-poolrelease.service` (pace `poolreleaseunit.sh`, a unit in `/run`, made at every start).
+  At a shutdown, after the loops (`rc-local.service`) and before docker, iSCSI and the LIO target stop, it runs `/pace/poolrelease.sh`: share
+  containers and zvol backstores off, `zpool export`. As `cstop.sh` in the container flavour, which is unchanged.
+* **Limits:** 80 s for everything; a command that hangs is left behind and the shutdown goes on as before. Never `-f`, never a pool that is not
+  ONLINE or DEGRADED, only when all legs that ZFS calls ONLINE answer, never while a loop of the node runs (the other node may import the
+  pool at once). A member has no pool: no delay. After an update the unit exists from the next start on.
+* **Not changed:** the product's own restart (`docker_setup.sh reboot`) clears the LIO target of the node first; then its own legs do not answer.
+* **Offline cases:** 19/19 with stand-ins for zpool, docker and the disks (busy, hanging, SUSPENDED, dead leg, loops alive).
+* **Verified live:** leader stopped under an NFS write load, before and after: power-off after 13 min 16 s and 38 s, longest write gap 983 s and 238 s
+  (first pool imported 90 s after the power-off, then the NFS grace period of the new server).
