@@ -4841,7 +4841,14 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   of at least two nodes, else -1 (the rule before 706b9162; new: a leg without a node is not balanced, and cache/log/spare groups
   are ignored, so a pool with one cache disk can be balanced). `allphysicalinfo.py` puts it into `raidrank[0]`; both files are
   equal in TopStor and pace. pace `putzpool.py`: an UNAVAIL/FAULTED/REMOVED leg of a mirror or raidz counts as missing at once.
-  No UI change.
+  UI (topstorweb): `PoolCard.jsx` stopped at the first raid with a problem, so an unbalanced first mirror hid the missing disk of the
+  second one ("not balanced" instead of "missing disks"); now a missing disk in any raid of the pool wins.
+* **Second problem, found when node1 was away for a minute (VMs resumed 2026-12-23):** two legs stayed UNAVAIL although their disks were
+  back at the same by-id path. `selectspare.reattach` (section 133, QSD5.340) ran `zpool online <pool> <guid>`. With `autoexpand=on` (all
+  3 pools here) `zpool online` of a whole-disk leg opens the name it was given, i.e. `/dev/<guid>`, and ends with "no such device in
+  pool" before the kernel is asked (strace); 0 of 16 calls on record worked. The `zpool replace` after it was refused each time ("part
+  of active pool"). Fix (pace): `poollegs.wholename` gives the disk's name (path without `-part1` / `1`), used first; the guid only
+  when the name is refused (a leg that is a plain partition).
 * **Spare choice:** the running `selectspare.py` uses `fastselect.optimizedisks`, which does not read raidrank.
-* **Offline cases:** 58/58 (cards for mirror, raidz, stripe, cache, 3 hosts; replayed `zpool status`; score equal on 15024 inputs).
+* **Offline cases:** re-attach 4 new and all of section 133 again, with a simulated `zpool online` that behaves like the real one; card 78/78 (cards for mirror, raidz, stripe, cache, 3 hosts; replayed `zpool status`; score equal on 15024 inputs).
   Not verified live yet.
