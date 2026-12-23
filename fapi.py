@@ -298,7 +298,8 @@ APIKEY_NEVER = ('/api/v1/users/uploadUsers', '/api/v1/groups/groupchange', '/api
                 '/api/v1/groups/groupdel', '/api/v1/groups/UnixAddgroup', '/api/v1/users/UnixAddUser', '/api/v1/users/usersauth',
                 '/api/v1/user/changepass', '/api/v1/tenant/adduser', '/api/v1/hosts/joincluster', '/api/v1/software/update',
                 '/api/v1/software/localFileUpdate', '/api/v1/software/setversion', '/api/v1/software/apply',
-                '/api/v1/login/renewtoken', '/api/v1/logout', '/api/v1/replication/addpartner', '/api/v1/users/userhomechange')
+                '/api/v1/login/renewtoken', '/api/v1/logout', '/api/v1/replication/addpartner', '/api/v1/users/userhomechange',
+                '/api/v1/hosts/evacuate')
 # calls that change nothing: a 'read' key may call only these (every other call is a change call)
 APIKEY_READ = ('/api/v1/volumes/connections', '/api/v1/software/versions', '/api/v1/hosts/allinfo', '/api/v1/pools/dgsinfo',
                '/api/v1/volumes/stats', '/api/v1/volumes/volumelist', '/api/v1/tenants/tenantinfo', '/api/v1/volumes/poolsinfo',
@@ -1250,7 +1251,14 @@ def versions(data):
 def swapply(data):
  if 'baduser' in data['response']:
       return {'response': 'baduser'}
- cmdline = '/TopStor/systemcheckout.sh '+data['version'].split(',')[0]+' '+data['response']+' '+'hi1'
+ refusal = no_privilege('Uploadch', data)
+ if refusal:
+  return refusal
+ # QSD5.344: only a version that software/versions offers ('<name>, <date>, <commit>'): any text went to the script
+ version = data['version'].split(',')[0]
+ if version not in [ x['text'].split(',')[0].strip() for x in getversions()['versions'] ]:
+  return {'response': data['response'], 'error': 'noversion', 'message': 'this version is not offered: nothing changed'}
+ cmdline = '/TopStor/systemcheckout.sh '+version+' '+data['response']+' '+'hi1'
  postchange(cmdline)
  versionlst = versions(data)
  versionlst['response'] = data['response']
@@ -1517,6 +1525,9 @@ def dgscachespares(data):
 
     if 'baduser' in data['response']:
         return {'response': 'baduser'}
+    refusal = no_privilege('DiskGroups', data)
+    if refusal:
+        return refusal
 
     try:
         cache_disks = data.get('cache_disks', [])
@@ -1553,6 +1564,9 @@ def dgsdelcachespares(data):
 
     if 'baduser' in data['response']:
         return {'response': 'baduser'}
+    refusal = no_privilege('DiskGroups', data)
+    if refusal:
+        return refusal
 
     try:
         disks_to_remove = data.get('cache_disks', [])
@@ -2917,6 +2931,9 @@ def hostjoincluster(data):
 def hostevacuate(data):
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
+ refusal = no_privilege('Cluster', data)
+ if refusal:
+  return refusal
  data['user'] = data['response']
  #with open('/root/Evacuate','w') as f:
   #f.write(" ".join([leaderip, myhost, data['name'], data['user']]))
@@ -3567,6 +3584,9 @@ def offlineOrOnlineDisk(data):
     global allinfo, myhost, leaderip
     if 'baduser' in data['response']:
       return {'response': 'baduser'}
+    refusal = no_privilege('DiskGroups', data)
+    if refusal:
+      return refusal
     getalltime()
     action = data['action']
     pool = data['pool']
@@ -3616,12 +3636,36 @@ def getAllConfigFiles(data):
             zipF.writestr('config_' + nodeName + '.txt', configs[nodeName])
     return attachment(content.getvalue(), 'application/zip', 'All_Configs.zip')
 
+def update_refusal(data):
+    # QSD5.344: None when software/update may go on.  downloadSoftwareUpdate.sh reads its words by POSITION, so a missing or a split
+    # value moved the others; a leading '-' is an option for wget, cp or mount, a comma in the CIFS user or password a mount option
+    kind, source = data.get('source-type'), str(data.get('source') or '')
+    share = kind in ('nfs', 'cifs')
+    login = [ str(data.get(x) or '') for x in ('username', 'password') ] if kind == 'cifs' else []
+    words = [source] + [ str(data.get(x) or '') for x in ('location', 'version') ] + login
+    if kind not in ('http', 'nfs', 'cifs', 'local'):
+        why = 'source-type must be http, nfs, cifs or local'
+    elif not source or (share and '' in words):
+        why = 'a field is missing (source; nfs and cifs: location and version; cifs: username and password)'
+    elif any(re.search(r'\s', x) for x in words) or any(x.startswith('-') for x in words[:4]) or any(',' in x for x in login):
+        why = 'a field has a blank, a comma or a leading -'
+    elif not re.fullmatch(r'[A-Za-z0-9._-]*', words[2]):
+        why = 'not a valid version'
+    elif not re.match({'http': r'https?://', 'local': r'/(?!.*\.\.)'}.get(kind, r'[A-Za-z0-9.:-]+$'), source):
+        why = 'not a valid source'
+    else:
+        return None
+    return {'response': data['response'], 'error': 'invalidsource', 'message': why+': nothing queued'}
+
 @app.route('/api/v1/software/update', methods=['GET','POST'])
 @login_required
 @audit_command
 def updateSoftware(data):
     if data.get('response') == 'baduser':
         return {'response': 'baduser'}
+    refusal = no_privilege('Uploadch', data) or update_refusal(data)
+    if refusal:
+        return refusal
 
     source_type = data.get('source-type')
     source = data.get('source')
@@ -3647,7 +3691,8 @@ def updateSoftware(data):
     command_string = ' '.join(command)
     postchange(command_string, 'leader')
 
-    return {'data': command_string}
+    # the answer repeated the password
+    return {'data': ' '.join('--password ***' if x.startswith('--password ') else x for x in command)}
 
 @app.route('/api/v1/software/localFileUpdate', methods=['GET','POST'])
 @login_required
