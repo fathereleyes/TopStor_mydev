@@ -4864,3 +4864,37 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   and `etcddel` also matches the value, so the leader's own `hosts/<leader>/current` can go too until its next report. Older code.
 * **Deploy note:** `zfsping.py` imports `putzpool` once and also writes `hosts/<host>/current`. After a deploy without a node restart it
   keeps the old code: the card then switched between "missing disks" and "not balanced" (first run). Restart it with the deploy.
+
+## 137. Refused calls flooded the sync queue, a paused member never came back, empty pool list after a node loss, old zfsping after an update - `QSD5.344` (2026-12-23) `C`
+* **Refused calls (TopStor `fapi.py`, new `refusedlog.py`):** `login_required` and `getlogin` wrote a log row for every call with an
+  expired (`Lognsa0`) or unknown (`Lognno0`) token, and each row is a `log/` key plus a `sync/log` request. No login is needed for
+  that: a client with an old token left 53716 requests and the cluster was "not in sync" for hours. Now one row per client and user
+  in 10 minutes; the next row tells the calls left out (`admin,57_more`; calls that nobody follows up stay untold). Failed logins
+  (`Lognfa0`): the first 5 per client and user have their own row. At most 20 rows per code in 10 minutes, at most 500 table entries.
+  The refused token was stored in the `Lognno0` row; the row now says `unknown_from_<ip>`. A malformed API key is logged as `-` (its
+  second part could be the secret). API keys had their own limit already (10 per address in 5 minutes).
+* **Finished requests (pace `checksyncs.py`):** `insync` removed one left-over (done marks whose request is gone) per round and said
+  "no" for that round; the prune loop ran `etcddel`, which reads all of `sync/`, once per finished request. Both now delete
+  exactly the finished keys with etcd transactions of 100 (`delkeys`; etcdctl when that fails).
+* **Log requests still count for `isinsync`, on purpose:** a row that a member has not applied is lost with the leader, so "in sync"
+  without it would break section 132. With the limit above they can no longer pile up.
+* **Paused member (pace `heartbeat.py`, `droppedmember`):** a member silent for 12 s is declared lost and loses `ready/<host>`; only
+  `docker_setup.sh` writes it again. A member that woke without a restart (VM paused, network cut) stayed out: its disks were not
+  used and nobody watched it. The member now asks for its own normal restart (`rebootme`, as `syncbonds.sh` does) when the
+  leader has not listed it for 60 s. Writing `ready/` was rejected: the node may hold pools, disks and etcd keys from before.
+  It acts only when its own etcd and the cluster address name the same other leader, this process has seen itself ready under that
+  leader (so not at boot, join or setup), it is in `ActivePartners` and not being reset, it does not hold the cluster address, and
+  the system is not starting or stopping. Once an hour at most (`/root/droppedrestart`); several dropped members go one after the
+  other, 5 minutes apart. Container flavour: only a line in `/root/heartproblem`, because all nodes share one kernel.
+  Consequence: a network cut of more than 12 s now ends with a restart of the member.
+* **Empty pool list (pace `heartbeat.py`, `hostlost`):** `dels(etcd,'host',<lost host>)` also matches values. The leader's own
+  `hosts/<leader>/current` names the lost host in its disk list and was deleted until the next report. Now only
+  `hosts/<lost>/current` and `hostipsubnet/<lost>` go.
+* **Update (TopStor `systempull.sh`, `csystempull.sh`, `systemcheckout.sh`):** they changed the files only, so `zfsping.py` kept the
+  old `putzpool` code. They now post `refreshdisown/<host>`, as a take over does. `fapi.py` and `heartbeat.py` are not in that
+  list: they still need a node restart.
+* **Offline cases:** 83/83, the real functions over a small etcd, old against new: 1000 refused calls = 1000 rows before, 1 now; 30
+  left-over marks = 31 rounds before, 1 now; `hostlost` deletes the leader's report before, keeps it now; 26 checks of a member that
+  is paused, booting, stopping, evacuated, leading or in a split cluster. Python 3.9.17 (nodes) and 3.9.2 (API) parse the files.
+  The three shell scripts: syntax check only.
+* **Verified live:** open.
