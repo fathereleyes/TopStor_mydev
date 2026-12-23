@@ -4898,3 +4898,27 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   is paused, booting, stopping, evacuated, leading or in a split cluster. Python 3.9.17 (nodes) and 3.9.2 (API) parse the files.
   The three shell scripts: syntax check only.
 * **Verified live:** open.
+
+## 138. A part of a token opened a session, logout deleted other sessions, passwords and tokens in log files - `QSD5.344` (2026-12-23) `C`
+* **Session check (`fapi.py` `getlogin`, `UnixChkUser.py`):** the token was looked up with a filtered etcd read, which returns every
+  record whose key or value contains the text, and `setlogin` renewed for any text of 2 characters or more. Now `login_record`
+  takes only a token of 32 hex characters that equals the whole token of exactly one `login/<user>` record (`compare_digest`); any
+  other text is refused before etcd is read. `setlogin` refuses such a token too, and an empty password (it matched a stored
+  password that cannot be decrypted). `login/test` answers `baduser` as text for an unknown token, as for an expired one: the
+  nested answer it gave let the web page believe the login was good until its first call.
+* **Logout:** needed no session and deleted by the same filter; an empty token matched every record. Now a valid session is needed,
+  and only the exact key `login/<user>` that holds this token goes (`login_forget`; the expired-token path uses it too). Refused: `baduser`.
+* **API keys:** the key check itself was exact. The request guard `_token_ok` took every text with the prefix `qsk.` for a login, so an
+  unknown caller got parameter messages; it now checks the key. A caller can no longer send `keyaccess` himself.
+* **Privileges (`has_privilege`, `privthis.sh`, `privthis.py`):** the flag was searched in the whole `usersinfo` record, so a user NAMED
+  like a flag (`ISCSI-true`) had it, and a user `CIFSguy` was refused the CIFS he had. Now the exact `<flag>-true` in the flag fields (from the 5th on).
+* **Traces:** `login()` printed the password and the table of all tokens to `flask_stdout.log`; `setlogin` wrote the password to
+  `/TopStordata/chkuser` (nothing reads that file: no longer written). Also closed: `print(data)` of seven more calls, the `UnixAddUser` command,
+  tracebacks, the debounce log line, `tempdata`, the API's `sendhostparam`, `cmdaudit.log` (passwords, partner phrases, renewed tokens),
+  `Hostconfig` (debug file and queue entry), the etcd readers' own print of `login`, `usershash` and `Partner` records, the token
+  handed to `UsersMassAddition.py`. `hide()` masks the secret values of the running request wherever they stand in a text. The command that is sent is unchanged.
+  Files written before the update keep their old lines.
+* **Not changed:** how passwords are stored and synced; one `login/<user>` record per user (the newest login).
+* **Offline cases:** 130/130 (24 bad tokens, 10 bad logouts, reload, restart, renewal, expiry, two users, API keys, privileges, traces;
+  etcd by HTTP and by etcdctl; old against new), `privthis.sh` 12/12, the 83 of section 137 again. Python 3.9 syntax.
+* **Verified live:** open.
