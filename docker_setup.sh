@@ -77,6 +77,8 @@ mypid='/TopStordata/diskchange'
 echo stop stop stop stop > $mypid
 cp /TopStor/101-qstor.rules /usr/lib/udev/rules.d/
 udevadm control -R
+# QSD5.344: at a shutdown the pools are exported while their iSCSI legs still answer (poolrelease.sh)
+sh /pace/poolreleaseunit.sh
 sed -i 's/\=enforcing/\=disabled/g' /etc/selinux/config
 echo '# init' > /etc/exports
 rm -rf /TopStordata/exportip.*
