@@ -4851,4 +4851,13 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   when the name is refused (a leg that is a plain partition).
 * **Spare choice:** the running `selectspare.py` uses `fastselect.optimizedisks`, which does not read raidrank.
 * **Offline cases:** re-attach 4 new and all of section 133 again, with a simulated `zpool online` that behaves like the real one; card 78/78 (cards for mirror, raidz, stripe, cache, 3 hosts; replayed `zpool status`; score equal on 15024 inputs).
-  Not verified live yet.
+* **Verified live (2026-12-23, test 681 locally, all 4 steps, second full run on this code):** the card texts are the PoolCard.jsx rule
+  applied to `pools/dgsinfo` once a second, not a browser reading; the UI bundle with the new rule is built on both nodes. Follower
+  stopped: 860 UI and API samples, 0 failed; NFS write loop 1220 lines, no second missing, longest gap 1.4 s. All 3 cards "missing
+  disks" from the first reading with the lost legs until the repair. P1 repaired onto a free disk of the leader 1 min 52 s after the
+  loss: `raidrank [-1,0]`, both legs on one node, card "not balanced". Pool with 2 mirrors: first one repaired on one node, second one
+  still a stub: "missing disks". Follower returned: all 3 pools "balanced", one leg per node, 3 min 38 s after the start of the
+  return, both borrowed disks free again. Re-attach: two legs that the old code had not put back in about 10 minutes went ONLINE at
+  the first try of the new code (`zpool online <disk name>` rc 0).
+* **Deploy note:** `zfsping.py` imports `putzpool` once and also writes `hosts/<host>/current`. After a deploy without a node restart it
+  keeps the old code: the card then switched between "missing disks" and "not balanced" (first run). Restart it with the deploy.
