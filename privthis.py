@@ -12,11 +12,10 @@ def privthis(*bargs):
  userreq = bargs[2]
  if userreq in ['admin','system']:
   return 'true' 
- userpriv = get(etcd, 'usersinfo/'+userreq)
- if priv in str(userpriv) and str(userpriv) != '-1':
-   return userpriv[0].split(priv+'-')[1].split('/')[0]
- else:
-  return 'False'
+ # QSD5.344: the exact flag '<priv>-true' among the flag fields (<uid>:<gid>:/<pool>/<user>/<size>/<flags...>), as in
+ # fapi.has_privilege: the text was searched in the whole record, so a user NAMED like a flag had it
+ userpriv = str((get(etcd, 'usersinfo/'+userreq) or [''])[0])
+ return 'true' if priv and priv+'-true' in userpriv.split('/')[4:] else 'False'
 
 if __name__=='__main__':
  privthis(*sys.argv[1:])
