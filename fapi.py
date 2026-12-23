@@ -159,6 +159,35 @@ def has_privilege(priv, user):
         except Exception:
                 return False
 
+def no_privilege(priv, data):
+        # QSD5.344: None when the caller has the privilege, else the refusal (logged): asked before anything is written or queued
+        if has_privilege(priv, data['response']):
+                return None
+        logmsg.sendlog('Priv1004','error','system',data['response'])
+        return {'response': data['response'], 'error': 'noprivilege'}
+
+UPLOAD_DIR = '/TopStordata/uploads'
+def save_upload(upload):
+        # QSD5.344: saves an uploaded file and returns its path, None when it cannot be saved.  The caller's file name was joined to
+        # /TopStordata as it was: '/TopStor/x' or '../TopStor/x' replaced a product script, 'smb.conf' a file the node uses.  Only the
+        # base name counts, in letters, digits and . _ - (the path is one word of a command line), in a folder of its own (the same as in
+        # the maintainer's qcv-merged-20261123); a symbolic link is not followed
+        name = os.path.basename(str(upload.filename).replace('\\', '/')).replace(' ', '')
+        name = re.sub(r'[^A-Za-z0-9._-]', '_', name)[-100:].lstrip('.-')
+        if not name:
+                return None
+        path = UPLOAD_DIR+'/'+name
+        try:
+                os.makedirs(UPLOAD_DIR, mode=0o700, exist_ok=True)
+                if os.path.islink(UPLOAD_DIR):
+                        return None
+                with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), 'wb') as f:
+                        upload.save(f)
+        except OSError as e:
+                print('save_upload:', e)
+                return None
+        return path
+
 def is_unique_name(name):
         global leaderip
         try:
@@ -1074,15 +1103,15 @@ def uploadUsers(data):
     global allgroups, leaderip, myhost
     if 'baduser' in data['response']:
       return {'response': 'baduser'}
+    refusal = no_privilege('Box_Users', data)
+    if refusal:
+      return refusal
     uploaded_file = request.files['file']
     if uploaded_file.filename != '':
-      dirPath = '/TopStordata'
-      isExist = os.path.exists(dirPath)
-      if not isExist:
-        os.makedirs(dirPath)
-      filename =  uploaded_file.filename.replace(' ', '')
-      filePath = os.path.join(dirPath, filename)
-      uploaded_file.save(filePath)
+      filePath = save_upload(uploaded_file)
+      if not filePath:
+        logmsg.sendlog('Unlin1026', 'error', data["user"])
+        return {'response': data['response'], 'error': 'badfilename'}
       cmdline = 'python /TopStor/UsersMassAddition.py '+ leaderip +' '+ data['user'] + ' ' + myhost + ' ' + filePath
       postchange(cmdline)
       logmsg.sendlog('Unlin1025', 'info', data["user"])
@@ -3626,16 +3655,14 @@ def updateSoftware(data):
 def localFileUpdate(data):
     if 'baduser' in data['response']:
       return {'response': 'baduser'}
-    
+    refusal = no_privilege('Uploadch', data)
+    if refusal:
+        return refusal
     uploaded_file = request.files['file']
     if uploaded_file.filename != '':
-        dirPath = '/TopStordata'
-        isExist = os.path.exists(dirPath)
-        if not isExist:
-            os.makedirs(dirPath)
-        filename =  uploaded_file.filename.replace(' ', '')
-        filePath = os.path.join(dirPath, filename)
-        uploaded_file.save(filePath)
+        if not save_upload(uploaded_file):
+            logmsg.sendlog('Unlin1026', 'error', data['user'])
+            return {'response': data['response'], 'error': 'badfilename'}
         return {"data": 'success'}
     return {"data": uploaded_file.filename}
 
