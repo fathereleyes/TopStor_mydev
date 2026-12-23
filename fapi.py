@@ -530,6 +530,8 @@ def login_required(f):
   for dat in data:
    if isinstance(data[dat], str):
     data[dat] = data[dat].replace(' ','')
+   elif isinstance(data[dat], list):
+    data[dat] = [ x.replace(' ','') for x in data[dat] ]
   data['response'] = 'baduser'
   data.pop('keyaccess', None)     # set by apikey_authenticate only, never by the caller
   if 'token' not in data or not data['token']:
@@ -996,6 +998,8 @@ def safety_net(exc):
         return _err('missing parameter: '+k)
     if isinstance(exc, subprocess.TimeoutExpired):
         return _err('the command timed out')
+    if isinstance(exc, BadWord):
+        return _err(str(exc), error='badfield')
     if isinstance(exc, (TypeError, ValueError, IndexError, AttributeError)):
         return _err('invalid or missing parameter')
     return _err('internal error')
@@ -1122,8 +1126,15 @@ def uploadUsers(data):
       return 'Error while uploading file!'
 
 
+class BadWord(ValueError):
+ pass
+
 def postchange(cmndstring,host='leader'):
  global leaderip, myhost, myhostip
+ # QSD5.344: the words are separated by blanks (login_required takes the blanks out of every field).  The scripts read them with
+ # awk, which also splits at a tab or a new line: a field with one shifted all words after it, the name of the user too
+ if re.search(r'[\x00-\x1f\x7f]', cmndstring):
+  raise BadWord('a field holds a tab, a new line or another control character: nothing queued')
  z= [x for x in cmndstring.split(' ') if x]
  if 'leader' in host:
     host=myhost
