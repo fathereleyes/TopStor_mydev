@@ -4947,3 +4947,32 @@ Requested by the front-end developer (UI side built in QSD5.307). Released on to
   deletion, etcd silent, API keys, tenants), `UnixChangePass`/`UnixDelUser` 13/13; sections 137 and 138 again 83/83, 130/130, 12/12.
   Python 3.9 syntax.
 * **Verified live:** open.
+
+## 140. Uploads could replace product files, nodes/software/disks without a privilege, a volume of another type could be deleted, 30 minutes "not in sync" after admin's password - `QSD5.344` (2026-12-23) `C`
+* **Uploads (`fapi.py` `save_upload`):** `users/uploadUsers` and `software/localFileUpdate` joined the caller's file name to `/TopStordata`:
+  an absolute name or `../` wrote anywhere the API container can write (`/TopStor` included), and any login could do it. Now `Box_Users` /
+  `Uploadch` is asked first; only the base name counts, other characters than letters, digits and `. _ -` become `_`, at most 100; the file
+  goes to `/TopStordata/uploads` (the folder of the maintainer's `qcv-merged-20261123`), never through a symbolic link. Refused: `badfilename`.
+  The command for `UsersMassAddition.py` is a list of words without a shell; a tab or a quote in the name was one word, now it is `_`.
+* **No privilege was asked (`no_privilege`):** `hosts/evacuate` needs `Cluster` and is closed for API keys; `software/apply` and `software/update`
+  need `Uploadch`; `pools/actionOnDisk`, `cachespares` and `delcachespares` need `DiskGroups`: the flags that show the pages. Refusal:
+  `Priv1004` and `error: noprivilege`, nothing queued. The maintainer's branch has `Uploadch` for the two software routes and nothing for the others.
+* **API keys:** a key has no privileges, so a `write` key can no longer change disks, cache disks or volumes through these routes. For volumes
+  the scripts refused it before, with an answer that looked like success; the disk calls did work with a key.
+* **`software/apply`:** only a version that `software/versions` offers (`noversion`). **`software/update`:** the script reads its words by position, so a
+  missing or split field is refused (`invalidsource`); the answer shows `***` for the password.
+* **Volumes (`volume_named`):** `volumedel` and `volumes/config` believed the request's type and took the first volume with the text in its name: a user
+  with CIFS only could delete an NFS volume. Now the type must be the volume's own (`CIFS` also serves `CIFS_<domain>`, `HOME` serves `HOMEE`) and the
+  name exact. The web page and the tools send full names; a short name (without `_<id>`) counts when exactly one volume has it. Refused:
+  `novolume`, `ambiguous`, `wrongtype`. The privilege of the type is asked in the API (iSCSI config keeps its own refusal).
+  `volumes/config` also copied `name`, `pool` and `host` of the request over the volume's record, which reached any volume: ignored now.
+* **Admin's password (pace `checksyncs.py`):** admin has no unix account on the nodes, `passwdapplied` waited 1800 s for one, and `isinsync` was "no" for
+  30 minutes (test 682 step 3). For admin without an account the record in the node's own etcd decides. Any other user without an account is
+  waited for as before. For the same reason `UnixChangePass` did not run for admin, so section 139's removal of an old login record on a
+  member did not happen for him; it runs on the members now. On the leader it still does not run: it would recreate Prometheus and Grafana.
+* **Not changed:** the web page sends the same calls (no UI build); it shows no text for a refusal (the pages are hidden without the flag, but Updates
+  says "initiated successfully" for any answer). Other findings: QC round files.
+* **Offline cases:** 279/279 route checks (12 roles on 13 calls, API keys, 25 file names, versions, sources, 36 type/name pairs on both routes, the
+  page's own calls give the same command as before), 54/54 sync checks (one and two nodes, old against new); sections 137-139 again
+  83/83, 130/130, 138/138, 12/12, 13/13. Python 3.9 syntax.
+* **Verified live:** open.
