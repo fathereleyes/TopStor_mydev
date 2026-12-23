@@ -2029,14 +2029,13 @@ def userchange(data):
   return {'response': 'baduser'}
  grps = data.get('groups')
  groupstr = ''
- if 'Cluster' not in data['tenant']:
-     volinfo = get('vol',data['tenant'])[0]
-     data['owner'] = 'leader'
-     if 'NFS' in volinfo[0]:
-        data['owner'] = volinfo[0].split('/')[2]
-        pool = volinfo[0].split('/')[3]
-        if len(grps) < 3:
-            grps = 'NoGroup'
+ if data['tenant'] != 'Cluster':
+     vol = tenant_volume(data)
+     if isinstance(vol, dict):
+        return vol
+     data['owner'], pool, _ = vol
+     if len(grps) < 3:
+        grps = 'NoGroup'
      cmndstring = '/TopStor/TenantChangeUser '+leaderip+' '+data['name']+' groups'+grps+' '+pool+' '+data['tenant']+' '+data['response']
      postchange(cmndstring,data['owner'])
      return data
@@ -3087,7 +3086,7 @@ def userdel(data):
       if vol.get('prot') in ('HOME', 'HOMEE') and volname.rsplit('_',1)[0] == data.get('name'):
        postchange('/TopStor/VolumeDeleteHOME '+leaderip+' '+vol['pool']+' '+volname+' HOME '+data['user'], vol['host'])
  else:
-    TenantDelUser(data)
+    return TenantDelUser(data)
  return data
 
 @app.route('/api/v1/groups/UnixAddgroup', methods=['GET','POST'])
@@ -3220,6 +3219,18 @@ def AddPartner(data):
  return data
 
 
+def tenant_volume(data):
+ # QSD5.344: (host, pool, etcd value) of the NFS volume with exactly this name for a caller with Box_Users, else the refusal.  The
+ # volume was the first etcd record with the text somewhere in it (v1 found v10), and any logged-in user was served
+ if not has_privilege('Box_Users', data['response']):
+  logmsg.sendlog('Priv1004','error','system',data['response'])
+  return {'response': data['response'], 'error': 'noprivilege'}
+ for key, val in get('volumes/NFS/', '--prefix'):
+  part = key.split('/')
+  if len(part) == 5 and part[4] == data['tenant']:
+   return part[2], part[3], val
+ return {'response': data['response'], 'error': 'notnfs'}
+
 @app.route('/api/v1/tenant/adduser', methods=['GET','POST'])
 @login_required
 @audit_command
@@ -3227,15 +3238,14 @@ def TenantAddUser(data):
  global allgroups, leaderip
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
- volinfo = get('vol',data['tenant'])[0]
- data['owner']= 'leader' 
- if 'NFS' in volinfo[0]:
-    data['owner'] = volinfo[0].split('/')[2]
-    pool = volinfo[0].split('/')[3]
-    grp = data['groups']
-    if str(grp) != '0' and str(grp) != volinfo[1].split('_u_')[2].split(':')[0]:
-        grp = 'NoGroup'
-    cmndstring = '/TopStor/TenantAddUser '+leaderip+' '+data['response']+' '+pool+' '+data['tenant']+' '+data['name']+' '+data['userid']+' '+grp
+ vol = tenant_volume(data)
+ if isinstance(vol, dict):
+  return vol
+ data['owner'], pool, volval = vol
+ grp = data['groups']
+ if str(grp) != '0' and str(grp) != volval.split('_u_')[2].split(':')[0]:
+     grp = 'NoGroup'
+ cmndstring = '/TopStor/TenantAddUser '+leaderip+' '+data['response']+' '+pool+' '+data['tenant']+' '+data['name']+' '+data['userid']+' '+grp
  postchange(cmndstring,data['owner'])
  return data
  
@@ -3243,12 +3253,11 @@ def TenantDelUser(data):
  global allgroups, leaderip
  if 'baduser' in data['response']:
   return {'response': 'baduser'}
- volinfo = get('vol',data['tenant'])[0]
- data['owner'] = 'leader'
- if 'NFS' in volinfo[0]:
-    data['owner'] = volinfo[0].split('/')[2]
-    pool = volinfo[0].split('/')[3]
-    cmndstring = '/TopStor/TenantDelUser '+leaderip+' '+data['response']+' '+pool+' '+data['tenant']+' '+data['name']
+ vol = tenant_volume(data)
+ if isinstance(vol, dict):
+  return vol
+ data['owner'], pool, _ = vol
+ cmndstring = '/TopStor/TenantDelUser '+leaderip+' '+data['response']+' '+pool+' '+data['tenant']+' '+data['name']
  postchange(cmndstring,data['owner'])
  return data
 
