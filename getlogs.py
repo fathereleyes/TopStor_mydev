@@ -31,7 +31,11 @@ def onedaylog():
  return onedaylogdic
 
 def notifthis(notifbody,loc=3):
- msg = logdict[notifbody[loc]]
+ msg = logdict.get(notifbody[loc])
+ if msg is None:
+  # QSD5.344: a row with a code that is not in the catalog made info/logs fail as a whole (KeyError) while it was among the last 100
+  return {'importance':'1', 'msgcode': notifbody[loc], 'date':notifbody[0], 'time':notifbody[1], 'host':notifbody[2], 'type':notifbody[4],
+          'user': notifbody[5], 'msgbody': ' '.join(notifbody[6:-1])}
  msgbody = '.'
  notifc = 6
  for word in msg[4:]:

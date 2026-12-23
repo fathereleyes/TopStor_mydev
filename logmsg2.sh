@@ -21,7 +21,7 @@ elif echo "$msg" | grep -q " "; then
 fi
 
 if [ -n "$error_detail" ]; then
-    echo "$dt $tm $fromhost error system admin LogError@@@error while logging message: $error_detail $dtn" >> $glog
+    echo "$dt $tm $fromhost error system LogError@@@error while logging message: $error_detail $dtn" >> $glog
     exit 1
 fi
 
@@ -34,11 +34,8 @@ while [ $x -le $# ]; do
     x=$((x+1))
 done
 
-if ! echo "$code" | grep -q "@@@"; then
-    error_detail="incorrect format: missing @@@ separator in $msg"
-    echo "$dt $tm $fromhost error system admin LogError@@@error while logging message: $error_detail $dtn" >> $glog
-    exit 1
-fi
+# QSD5.344: a message without an argument is a good one (Unlin1025 'File uploaded successfully', Unlin1027, HostManual1st12 ...): it was
+# replaced by a LogError row here
 
 # QSD5.340 (test 677): a row now reaches a node's file by more than one way (msg2 on the leader, the log/ sync on the members,
 # the merge of a returning node or a new leader, logmerge.py): one row per date+time+host+type+user+code, under one lock.
