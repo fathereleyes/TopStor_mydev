@@ -27,7 +27,10 @@ else:
     etcdip = myip
 print('myip',myip)
 cred = pika.PlainCredentials('rabb_Mezo', 'YousefNadody')
-param = pika.ConnectionParameters(myip,5672, '/', cred)
+# QSD5.344: no heartbeat (heartbeat=0). The jobs run inside the callback, so none is answered while they run: after 60-120 s of
+# work (a few new users, a home volume) rabbit closed the connection, and every command it had already handed over was lost.
+# The connection is to this node's own address: when rabbit ends, it is closed without a heartbeat too.
+param = pika.ConnectionParameters(myip,5672, '/', cred, heartbeat=0)
 conn = pika.BlockingConnection(param)
 chann= conn.channel()
 chann.queue_declare(queue='recvreply')
